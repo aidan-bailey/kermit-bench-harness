@@ -13,41 +13,24 @@
 # `cardinality` into prescreen/cardinality.jsonl (the threat-to-validity check of running
 # one optimiser), which the selection never reads.
 #
-# Then the index cell (the binary hash join, the user, 2026-11-03), under cost-based only, on
-# every benchmark of every workload. Its probes run after the shared cells', so they cannot
-# shape the shared sets (probe.py's skip rule draws on the shared cells only); a query that
-# timed out on a shared cell is skipped on it. It landed on 2026-11-03, so this is also its
-# first check against every `expected` count.
-#
-# Then the arm guards, under cost-based:
-# - the seek-linear arm on WatDiv and LUBM (tree, column);
-# - every H2O arm (build modes and HashTrie Layouts) on both H2O benchmarks, because a
-#   build mode at 1e7 rows can be orders slower (ColumnTrie `incremental` was 200x on
-#   WatDiv's base relations on 2026-10-07);
-# - the `keys` arm (#116) on every benchmark of every workload (hash). It landed on
-#   2026-11-02, so the guard is also its first check against every `expected` count.
-# - the paper unit (sweep.PAPER, the user, 2026-11-17: the closest-to-paper HashTrie stack)
-#   on every benchmark of every workload, and the paper's ablation (sweep.PAPER_ABLATION) on
-#   R-MAT, all hash. The join suite runs the stack at presized:2 only, so the guard is also
-#   its first check against every `expected` count at sweep.PAPER_THREADS.
-# - the `materialize` guard (the engine phase's `mat` units) on every benchmark of every
-#   workload, on all four kermit cells: `--materialize` adds one materialize run per query
-#   (the full assignment, collected and sorted), which can take far longer than the count
-#   or exceed the memory cap.
-# Oxford (`ox`, the user, 2026-11-05) runs in every loop like any workload: its 12
-# benchmarks are small, and its `expected` counts are DuckDB's (oxford_prepare.py).
-# R-MAT (`rmat`, the user, 2026-11-12) runs in every loop too, with the count oracle's
-# `expected`, and its probes' watchdog is sweep.RMAT_TIMEOUT_S (900 s) instead of 300 s, so
+# The order, within a tier (sweep.probes, which keeps each probe whose unit sweep.unit_tier
+# puts in the tier):
+# - the shared cells, then the index cell (the binary hash join, cost-based): its probes run
+#   after the shared cells', so they cannot shape the shared sets (probe.py's skip rule draws
+#   on the shared cells only), and a query that timed out on a shared cell is skipped on it;
+# - the engines, cost-based, with sets of their own (select_queries.py): DuckDB (one thread)
+#   and Nemo (`--materialize`, since it has no streamed count);
+# - the arm guards, cost-based: seek-linear (WatDiv, LUBM), the H2O arms (a build mode at
+#   1e7 rows can be orders slower: ColumnTrie `incremental` was 200x on WatDiv's base
+#   relations on 2026-10-07), keys, the paper unit and its ablation (R-MAT), and
+#   `materialize` on the four kermit cells (one materialize run per query, which can take
+#   far longer than the count or exceed the memory cap). A guard that times out drops its arm.
+# R-MAT's probes have the watchdog sweep.RMAT_TIMEOUT_S (900 s) instead of 300 s, so
 # rmat-graph500-s14's `clique4` (131-209 s per cell on the dev host) survives slower cores.
 #
-# The engines (the user, 2026-11-05) come after the index cell, under cost-based only, with
-# sets of their own (select_queries.py): DuckDB (`bench probe --engine duckdb`, one thread)
-# and Nemo (`--materialize`, since it has no streamed count). These probes are also their
-# first check against every `expected` count.
-# A guard that times out drops its arm.
-#
 # Resumable: probe.py skips recorded keys. Exit 3 if any query returned a wrong count or
-# failed other than by a timeout or a kill, so the chain stops.
+# failed other than by a timeout or a kill, and 1 if the tier is missing or its probe list
+# cannot be made or is empty, so the chain stops.
 set -uo pipefail
 W=$(cd "$(dirname "$0")/.." && pwd)
 K=$W/bin/kermit-$(cut -c1-7 "$W/COMMIT")
@@ -76,12 +59,13 @@ benches() { $PY -c "import sys; sys.path.insert(0, 'scripts'); from sweep import
 TIER=${1:?usage: scripts/prescreen.sh <tier>}
 mkdir -p logs/prescreen
 echo "START prescreen tier $TIER $(date -Is) binary $(sha256sum "$K" | cut -c1-16)"
-# Read into an array first, so no probe can read the list from its stdin. A failure of the
-# list must stop the prescreen: an empty one would let the chain select from nothing.
+# Read into an array first, so no probe can read the list from its stdin. A failed or empty
+# list stops the prescreen: the chain would otherwise select from no probes.
 list=$($PY scripts/sweep.py probes --tier "$TIER") || { echo "FAILED sweep.py probes --tier $TIER"; exit 1; }
 PROBES=()
 [ -n "$list" ] && mapfile -t PROBES <<< "$list"
 echo "PROBES ${#PROBES[@]}"
+[ ${#PROBES[@]} -gt 0 ] || { echo "FAILED empty probe list for tier $TIER"; exit 1; }
 for line in "${PROBES[@]}"; do
     IFS=$'\t' read -r b c o arm flags out <<< "$line"
     [ "$flags" = - ] && flags=
