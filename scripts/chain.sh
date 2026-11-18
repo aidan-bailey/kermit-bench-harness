@@ -1,10 +1,20 @@
 #!/usr/bin/env bash
-# The full sweep, end to end, unattended:
-#   host sampler -> environment -> stage the prescreen benchmarks -> prescreen -> select the
-#   query sets -> stage the final benchmarks -> plan -> review (estimate, DEADLINE if absent,
-#   warnings; never a hold) -> run_bench (sanity, r1, side-r1, r2, side-r2, r3, side-r3,
-#   extra) -> [pilot: the scale and thread phases, below] -> CHAIN_EXIT.
-# Every stage's failure prints FAILED and stops the chain (the sampler stops with it).
+# The sweep, end to end, unattended, in three tiers (the user, 2026-11-18; kermit
+# docs/specs/2026-11-18-thesis-sweep-tiers-design.md):
+#   host sampler -> environment -> for each tier N in 1 2 3:
+#     [HOLD-t<N>] -> gate -> stage pre -> prescreen N -> select N -> stage final ->
+#     tier 1: plan, review, run t1;
+#     tier 2: t2 (replicate 2, then the once-only units) -> scale stages (H2O 1e8, the thread
+#             curve, R-MAT scale 24 uniform and mild) -> t2r3 (replicate 3);
+#     tier 3: t3 -> scale stages (SNAP com-youtube, WatDiv 1000, H2O 1e9, R-MAT 24 Graph500)
+#   -> check_scale.py -> CHAIN_EXIT.
+# The gate ends the chain (TIER_CUT N) when an earlier tier lost a step or a scale stage to
+# the deadline, or when the tier's prescreen, estimated from the pilot's (sweep.py
+# prescreen-minutes), would not fit it; so a cut leaves every earlier tier complete. HOLD-t<N>
+# (made by hand) pauses before tier N, up to HOLD_TIER_MAX_S (default a day), and the gate is
+# taken after it, so a deadline moved during the hold counts.
+# Every stage's failure prints FAILED and stops the chain (the sampler stops with it), except
+# the scale stages, whose failures print SCALE_FAILED and let it go on.
 # The binary must exist first (scripts/build.sh).
 #
 # On the benchmark node (README.md, "Launch"), from the run dir:
@@ -15,20 +25,15 @@
 #
 # (`systemd-run --scope` keeps the caller's environment, so numactl and uv stay on PATH.)
 #
-# The pilot (a PILOT file in the run dir) appends, after run_bench, each stage resumable and
-# none fatal to the next (a failure prints SCALE_FAILED and the chain goes on):
-#   gen h2o1e8 -> stage scale -> probe sw-h2o-1e8 -> the thread curve (plan-threads.tsv)
-#   -> gen snapyt, wd1000, rmat24u, rmat24m -> stage scale -> probe them -> gen h2o1e9
-#   -> stage -> probe -> gen rmat24g -> stage -> probe -> check_scale.py.
-#
 # OOMPolicy=continue matters. Under systemd's default (stop), one OOM kill stops the whole
 # scope without a FAILED line; the 2026-10-24 sweep lost 5.6 h that way.
 # Relaunching resumes: the prescreen (probe.py) and run_bench skip finished work, and a
-# finished selection (queries.json) is reused.
+# tier's finished selection (queries-t<N>.json) is reused.
 set -u
 W=$(cd "$(dirname "$0")/.." && pwd)
 PY="uv run -q --with pyyaml python -I"
 cd "$W"
+source scripts/lib.sh   # fits
 fail() { echo "FAILED $1 $(date -Is)"; exit 1; }
 
 echo "CHAIN_START $(date -Is) pid $$"
@@ -43,52 +48,108 @@ else
     scripts/environment.sh > environment.txt 2>&1 || fail environment
 fi
 
-if [ -f queries.json ]; then
-    echo "PRESCREEN_REUSED $(date -Is): queries.json from $(date -Is -r queries.json)"
-else
-    echo "STAGE_PRE $(date -Is)"
-    $PY scripts/stage.py pre > logs/stage-pre.out 2>&1 || fail "stage pre (logs/stage-pre.out)"
-    echo "PRESCREEN $(date -Is)"
-    scripts/prescreen.sh > logs/prescreen.out 2>&1 || fail "prescreen rc=$? (logs/prescreen.out)"
-    echo "SELECT $(date -Is)"
-    $PY scripts/select_queries.py > logs/select.out 2>&1
-    rc=$?; cat logs/select.out; [ $rc -eq 0 ] || fail "select rc=$rc"
-fi
-$PY scripts/stage.py final > logs/stage-final.out 2>&1 || fail "stage final (logs/stage-final.out)"
-$PY scripts/make_plan.py > plan.tsv 2> logs/make_plan.err || fail "make_plan (logs/make_plan.err)"
-$PY scripts/review.py > logs/review.out 2>&1 || fail "review"
-cat logs/review.out
+cut=0  # 1 once a step or a scale stage of this launch was skipped by the deadline
 
-echo "RUN_BENCH $(date -Is)"
-scripts/run_bench.sh > logs/run_bench.out 2>&1 || fail "run_bench (logs/run_bench.out)"
-echo "SKIPPED_BY_DEADLINE $(grep -c '^DEADLINE_SKIP' logs/run_bench.out)"
-echo "KILLED_OR_TIMEOUT $(grep -cE '^(KILLED|TIMEOUT) ' logs/run_bench.out)"
+soft() { # soft <label> <log> <command...>: a stage whose failure is recorded, not fatal
+    local label=$1 log=$2; shift 2
+    "$@" >> "$log" 2>&1; local rc=$?
+    [ $rc -eq 0 ] || echo "SCALE_FAILED $label rc=$rc ($log) $(date -Is)"
+    return $rc
+}
 
-if [ -f PILOT ]; then
-    soft() { # soft <label> <log> <command...>: a pilot stage whose failure is recorded, not fatal
-        local label=$1 log=$2; shift 2
-        "$@" >> "$log" 2>&1; local rc=$?
-        [ $rc -eq 0 ] || echo "SCALE_FAILED $label rc=$rc ($log) $(date -Is)"
-        return $rc
-    }
-    scale() { # scale <candidate> <benchmark>: generate, stage, probe
-        echo "SCALE $1 $(date -Is)"
-        soft "gen $1" logs/gen_scale.out scripts/gen_scale.sh "$1" || return 1
-        soft "stage $1" logs/stage-scale.out $PY scripts/stage.py scale || return 1
-        soft "probe $2" logs/scale_probe.out scripts/scale_probe.sh "$2"
-    }
-    if scale h2o1e8 sw-h2o-1e8; then
-        echo "THREADS $(date -Is)"
-        if soft "plan threads" logs/make_plan.err sh -c "$PY scripts/make_plan.py threads > plan-threads.tsv"; then
-            PLAN=plan-threads.tsv soft "run threads" logs/run_bench-threads.out scripts/run_bench.sh
-        fi
+hold_tier() { # hold_tier <tier>: the opt-in pause before a tier (HOLD-t<tier>, made by hand)
+    local f="HOLD-t$1" held=0
+    [ -f "$f" ] || return 0
+    echo "HOLD tier $1 $(date -Is): waiting up to ${HOLD_TIER_MAX_S:-86400} s for $f to be removed"
+    while [ -f "$f" ] && [ "$held" -lt "${HOLD_TIER_MAX_S:-86400}" ]; do sleep 60; held=$((held + 60)); done
+    echo "HOLD_END tier $1 $(date -Is) after $held s$([ -f "$f" ] && echo ' (expired)')"
+    rm -f "$f"
+}
+
+gate() { # gate <tier>: whether the tier may start
+    local n=$1 m
+    [ "$n" -eq 1 ] && return 0
+    if [ "$cut" -ne 0 ]; then
+        echo "TIER_CUT $n: an earlier tier was cut by the deadline $(date -Is)"; return 1
     fi
-    scale snapyt sw-snap-youtube
-    scale wd1000 sw-wd1000
-    scale rmat24u sw-rmat-24-uniform
-    scale rmat24m sw-rmat-24-mild
-    scale h2o1e9 sw-h2o-1e9   # the longest two last, and optional
-    scale rmat24g sw-rmat-24-graph500   # its generation is oracle-bound, about 13 h
+    [ -f "queries-t$n.json" ] && return 0  # its prescreen already ran
+    m=$($PY scripts/sweep.py prescreen-minutes --tier "$n") || fail "sweep.py prescreen-minutes --tier $n"
+    fits "$m" && return 0
+    echo "TIER_CUT $n: its prescreen (est. $m min from the pilot's) does not fit the deadline $(date -Is)"
+    return 1
+}
+
+select_tier() { # select_tier <tier>: the tier's prescreen and query sets, unless already done
+    local n=$1 rc
+    if [ -f "queries-t$n.json" ]; then
+        echo "PRESCREEN_REUSED tier $n: queries-t$n.json from $(date -Is -r "queries-t$n.json")"
+        cp "queries-t$n.json" queries.json  # stage.py, make_plan.py and review.py read the latest tier's
+        return 0
+    fi
+    echo "STAGE_PRE tier $n $(date -Is)"
+    $PY scripts/stage.py pre > logs/stage-pre.out 2>&1 || fail "stage pre (logs/stage-pre.out)"
+    echo "PRESCREEN tier $n $(date -Is)"
+    scripts/prescreen.sh "$n" > "logs/prescreen-t$n.out" 2>&1 || fail "prescreen tier $n rc=$? (logs/prescreen-t$n.out)"
+    echo "SELECT tier $n $(date -Is)"
+    $PY scripts/select_queries.py --tier "$n" > "logs/select-t$n.out" 2>&1
+    rc=$?; cat "logs/select-t$n.out"; [ $rc -eq 0 ] || fail "select tier $n rc=$rc"
+}
+
+run_part() { # run_part <part>: plan, review and run plan-<part>.tsv (sweep.PLAN_PARTS)
+    local p=$1
+    $PY scripts/make_plan.py --part "$p" > "plan-$p.tsv" 2>> logs/make_plan.err || fail "make_plan $p (logs/make_plan.err)"
+    $PY scripts/review.py "plan-$p.tsv" > "logs/review-$p.out" 2>&1 || { cat "logs/review-$p.out"; fail "review $p"; }
+    cat "logs/review-$p.out"
+    echo "RUN_BENCH $p $(date -Is)"
+    PLAN="plan-$p.tsv" scripts/run_bench.sh > "logs/run_bench-$p.out" 2>&1 || fail "run_bench $p (logs/run_bench-$p.out)"
+    echo "SKIPPED_BY_DEADLINE $p $(grep -c '^DEADLINE_SKIP' "logs/run_bench-$p.out")"
+    echo "KILLED_OR_TIMEOUT $p $(grep -cE '^(KILLED|TIMEOUT) ' "logs/run_bench-$p.out")"
+    if grep -q '^DEADLINE_SKIP' "logs/run_bench-$p.out"; then cut=1; fi
+    return 0
+}
+
+threads() { # the thread curve on sw-h2o-1e8 (make_plan.py threads), after its scale probe
+    echo "THREADS $(date -Is)"
+    soft "plan threads" logs/make_plan.err sh -c "$PY scripts/make_plan.py threads > plan-threads.tsv" || return 0
+    PLAN=plan-threads.tsv scripts/run_bench.sh > logs/run_bench-threads.out 2>&1 \
+        || echo "SCALE_FAILED run threads rc=$? (logs/run_bench-threads.out) $(date -Is)"
+    if grep -q '^DEADLINE_SKIP' logs/run_bench-threads.out; then cut=1; fi
+    return 0
+}
+
+scale_stages() { # scale_stages <tier>: generate (skipped when the output exists), stage and
+                 # probe each of the tier's scale-up candidates, if its estimate fits
+    local line cand bench est list stages=()
+    list=$($PY scripts/sweep.py scale-stages --tier "$1") || fail "sweep.py scale-stages --tier $1"
+    [ -n "$list" ] && mapfile -t stages <<< "$list"
+    for line in "${stages[@]}"; do
+        IFS=$'\t' read -r cand bench est <<< "$line"
+        if ! fits "$est"; then
+            echo "DEADLINE_SKIP scale $cand est $est min $(date -Is)"; cut=1; continue
+        fi
+        echo "SCALE $cand $(date -Is)"
+        soft "gen $cand" logs/gen_scale.out scripts/gen_scale.sh "$cand" || continue
+        soft "stage $cand" logs/stage-scale.out $PY scripts/stage.py scale || continue
+        soft "probe $bench" logs/scale_probe.out scripts/scale_probe.sh "$bench" || continue
+        if [ "$cand" = h2o1e8 ]; then threads; fi
+    done
+    return 0
+}
+
+for N in 1 2 3; do
+    hold_tier "$N"
+    gate "$N" || break
+    echo "TIER $N $(date -Is)"
+    select_tier "$N"
+    $PY scripts/stage.py final > logs/stage-final.out 2>&1 || fail "stage final (logs/stage-final.out)"
+    case $N in
+        1) run_part t1 ;;
+        2) run_part t2; scale_stages 2; run_part t2r3 ;;
+        3) run_part t3; scale_stages 3 ;;
+    esac
+    echo "TIER_DONE $N $(date -Is)"
+done
+if [ -f prescreen/scale.jsonl ]; then
     $PY scripts/check_scale.py > logs/check_scale.out 2>&1; echo "CHECK_SCALE rc=$?"
     cat logs/check_scale.out
 fi
