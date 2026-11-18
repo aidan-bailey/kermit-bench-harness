@@ -12,11 +12,11 @@ NixOS 25.05. Its wall-clock budget is not known yet.
 ## What the pilot is for (the user, 2026-11-10)
 
 Two sweeps: this pilot, then the thesis sweep. The user's decisions:
-1. **Commit:** b912016f, local master on 2026-11-12 (the user, 2026-11-12, moving it from
-   d8e9d9d2, the prepared sweep's commit, so the pilot rehearses R-MAT; it also carries LSQB
-   and the generated-benchmark kind layer, which the harness does not use). The code freeze
-   comes after the pilot, so the thesis sweep runs a binary the pilot did not rehearse, and
-   it gets a short smoke run at the frozen commit first.
+1. **Commit:** 6359b05a, the freeze candidate (the user, 2026-11-18, moving it from b912016f,
+   which had moved from d8e9d9d2 on 2026-11-12 to rehearse R-MAT). It gives the binary hash
+   join its own cost-based join order (`--join-order`), and it carries LSQB. The pilot now
+   rehearses the binary the thesis sweep runs; the thesis sweep gets a short smoke run only
+   for what lands between the pilot and the freeze.
 2. **Size:** a dress rehearsal (12–24 h estimated), not a prescreen alone.
 3. **Scale-up candidates:** generated and probed in the pilot, so the thesis sweep's scales
    are chosen from measurements: WatDiv 1000 (upstream `watdiv.100M`), H2O 1e8, SNAP
@@ -57,39 +57,82 @@ Two sweeps: this pilot, then the thesis sweep. The user's decisions:
      of `build` into `iteration`. `analyse.py` compares them with the engine phase's `e2e`
      unit (the default Layouts), and the ablation's steps with `pp8`.
 
+## Tiers (the user, 2026-11-18)
+
+The design is kermit's `docs/specs/2026-11-18-thesis-sweep-tiers-design.md`. Every unit of
+the sweep has a tier (`sweep.unit_tier`), and `chain.sh` runs the tiers in order, each with
+its own prescreen, query selection and plan, so a cut by the deadline leaves every earlier
+tier complete:
+- **Tier 1:** the four cells on R-MAT (the nine grid points), WatDiv, JOB and H2O 1e7 (both
+  orders) and `triangle`; the `e2e` unit; the K sweep; the paper unit `pp8`; Nemo and the
+  `mat` units on R-MAT, WatDiv and H2O; replicate 1.
+- **Tier 2:** replicates 2-3 of R-MAT and WatDiv; DuckDB on the tier-1 workloads; Nemo on
+  JOB; the paper's ablation; `keys` everywhere; H2O's `p8` and `ps8` (the paper unit's build
+  comparators); LUBM and SNAP; the H2O 1e8 and R-MAT scale-24 probes and the thread curve;
+  WatDiv under `cardinality` (single runs, `prescreen/cardinality.jsonl`).
+- **Tier 3:** the single-setting arms; Oxford; the engines on LUBM, SNAP and Oxford; LSQB
+  SF 0.1, 1 and 10 (the four cells and `e2e`); SNAP com-youtube, WatDiv 1000, H2O 1e9 and
+  R-MAT scale-24 Graph500.
+
+**The K sweep** (`ksweep.py`) tests H5's queries-per-build clause where it can hold: on each
+tier-1 Criterion query where one cell builds and another iterates faster (each by 20 % in
+the prescreen's single runs), it predicts the crossover K* = Δbuild / Δiteration, keeps
+1 < K* <= 256, picks at most three queries per workload (one in the pilot) spread over K*,
+links R-MAT picks across their skew's scales, and runs `end-to-end --queries-per-build K` at
+K = 1 and the powers of two within 4x of K*. `analyse.py` prints the measured crossover
+against both predictions, and the pairs where one cell won both phases.
+
+**Files per tier:** `queries-t<N>.json` (a tier never moves a set a lower tier timed:
+`select_queries.py` exits 4 instead), `ksweep.json` (tier 1; `make_plan.py` stops without
+it), `plan-t1.tsv`, `plan-t2.tsv` (replicate 2, then the once-only units), `plan-t2r3.tsv`
+(replicate 3), `plan-t3.tsv`, `logs/prescreen-t<N>.out`, `logs/select-t<N>.out`,
+`logs/review-<part>.out`, `logs/run_bench-<part>.out`. Step ids start with their part
+(`t1_0001-…`). K-sweep steps that `make_plan.py` leaves out (estimated over 40 min) are listed
+in `ksweep-dropped-<part>.tsv`, which `review.py` reports. A relaunch keeps each part's previous
+`logs/run_bench-<part>.out` as `logs/run_bench-<part>.out.prev`. The scale stages leave
+`logs/scale-done-<candidate>` when they finish and `logs/scale-failed-<candidate>` when they
+fail; the thread curve's files are `plan-threads.tsv` and `logs/run_bench-threads.out`.
+
+**The deadline.** Within a tier, a step that does not fit is skipped and shorter ones may
+still run. A tier starts only when this launch has cut nothing so far, and when its
+prescreen, estimated from the pilot's (`pilot-prescreen/`), fits; otherwise the chain prints
+`TIER_CUT N` and ends. A step or scale stage that the deadline skipped, or that was
+interrupted, cuts. A step that ended `KILLED` or `TIMEOUT` in an earlier launch is retried on
+a relaunch when it fits, and a deadline skip of it cuts nothing. A scale stage that failed in
+an earlier launch (`logs/scale-failed-<candidate>`) is retried when it fits and cuts nothing
+when it does not; one finished in an earlier launch (`logs/scale-done-<candidate>`) is not
+redone. Each tier ends with `TIER_DONE N cut=<0|1>`. **The thesis sweep needs a `DEADLINE`
+written by hand** (a unix time, or `0` for none): `review.py` refuses to guess one, exits 3
+without it, and the chain stops at that part's review, before its run. `HOLD-t<N>` pauses
+before tier N (up to a day; the gate is taken after the hold), and `chain.sh` skips that wait
+when a cut is already certain.
+
 ## What it runs
 
 `scripts/chain.sh`, unattended, each stage resumable:
 1. **Environment** (`environment.txt`): the commit, the binary, the CPU topology, NUMA,
    every placement's `numactl` line, frequency settings, NUMA balancing.
-2. **Full prescreen** (`prescreen.sh`): every benchmark × the three shared cells under
-   cost-based (`sweep.OPTS`; cardinality dropped 2026-11-18), then the index cell, DuckDB and Nemo, and the arm guards, all verified
-   (`prescreen/probe.jsonl`). The appendix's rows come from here.
-3. **Query sets** (`select_queries.py`): the sweep's rule, then the pilot trim (`PILOT`): at
-   most three Criterion queries per set (cheapest, median and dearest by the rule's cost)
-   and one side query (the cheapest); the rest go under `trimmed`.
-4. **Plan** (`make_plan.py`): sanity, replicate 1 with every cell and arm, its side timing,
-   and the engine phase. No replicates 2–3, no LUBM extras. Criterion 10 samples.
-5. **Review** (`review.py`): the estimate. The pilot writes `DEADLINE` = 0 (no budget)
-   unless one was written by hand: its job is to run everything once and measure it.
-6. **Timed run** (`run_bench.sh`), every step placed by `pin.sh`.
-7. **Scale-up and thread phases** (pilot only; a failure prints `SCALE_FAILED` and the chain
-   goes on):
-   - `gen_scale.sh h2o1e8` → `stage.py scale` → `scale_probe.sh sw-h2o-1e8`;
-   - the **thread curve** (`make_plan.py threads` → `plan-threads.tsv` → `run_bench.sh`):
-     TreeTrie `parallel:N`, HashTrie `parallel:N` and `presized:N` (root-capacity=tuples)
-     at N = 1, 2, 4, 8, 16, beside TreeTrie and HashTrie serial and HashTrie
-     root-capacity=tuples, `build space` on the H2O 1e8 query with the dearest HashTrie
-     build;
-   - `snapyt`, `wd1000`, `rmat24u`, `rmat24m`, then `h2o1e9` and finally `rmat24g`:
-     generate, stage, probe (four kermit cells and DuckDB, cost-based, verified where the
-     generator gives `expected`). The R-MAT scale-24 candidates are generated with
-     `triangle` but probed on one scan query, `Q(X, Y) :- edge(X, Y)`, with its exact count
-     (536,870,912 rows): it builds the one `edge` index the grid's queries build, so it
-     measures build, space and peak RSS at scale 24 without hours of join (watchdog 3600 s);
-   - `check_scale.py` (`logs/check_scale.out`): what each candidate cost to generate (wall
-     time, peak RSS) and to probe, and WatDiv 1000's counts checked cell against DuckDB
-     (it has no ground truth).
+2. **Per tier N = 1, 2, 3** (above):
+   - the opt-in `HOLD-t<N>`, then the gate;
+   - **prescreen** (`prescreen.sh N`): the tier's probes from `sweep.py probes --tier N`,
+     all verified (`prescreen/probe.jsonl`; WatDiv's cardinality probes in
+     `prescreen/cardinality.jsonl`). The appendix's rows come from here;
+   - **query sets** (`select_queries.py --tier N`): the sweep's rule, then the pilot trim
+     (`PILOT`: at most three Criterion queries per set, by cost, and one side query); at
+     tier 1 also the K sweep (`ksweep.json`);
+   - **plan, review and timed run** per part (`make_plan.py --part`, `review.py`,
+     `run_bench.sh`), every step placed by `pin.sh`;
+   - tier 2 between `t2` and `t2r3`, and tier 3 after `t3`: the **scale stages**, each
+     generated (skipped when its output exists), staged and probed (`gen_scale.sh`,
+     `stage.py scale`, `scale_probe.sh`), and after H2O 1e8 the **thread curve**
+     (`make_plan.py threads`: TreeTrie `parallel:N`, HashTrie `parallel:N` and `presized:N`
+     at N = 1, 2, 4, 8, 16 beside the serial builds, `build space`). A failure prints
+     `SCALE_FAILED` and the chain goes on.
+3. **`check_scale.py`** (`logs/check_scale.out`): what each scale candidate cost to generate
+   and probe, and WatDiv 1000's counts checked cell against DuckDB.
+
+The pilot (`PILOT`) runs every tier once (replicate 1, Criterion 10 samples, `DEADLINE` 0),
+so each tier's cost is measured on the node.
 
 ## Placement (`scripts/pin.sh`, `lib.sh` `placement_for`)
 
@@ -130,14 +173,36 @@ On a host with more than one node, `pin.sh` refuses to run without `numactl` on 
    `MemoryMax=640G` leaves the node 128 GiB. `OOMPolicy=continue` matters (chain.sh).
    The node needs network access for uv (pyyaml, the preprocessor's dependencies) and for
    SNAP's `com-youtube` download.
-- **Progress:** `logs/chain.log` (stages; `CHAIN_EXIT=0` or `FAILED <stage>`;
-  `SCALE_FAILED` lines), `logs/prescreen.out`, `logs/run_bench.out`,
-  `logs/run_bench-threads.out`, `logs/gen_scale.out`, `logs/scale_probe.out`.
+   The chain's plan, review and run logs are per part (`plan-<part>.tsv`,
+   `logs/review-<part>.out`, `logs/run_bench-<part>.out`; see "Tiers").
+- **Progress:** `logs/chain.log` (stages; `TIER N`, `TIER_CUT N`, `TIER_DONE N cut=<0|1>`;
+  `CHAIN_EXIT=0` or `FAILED <stage>`; `SCALE_FAILED` lines), `logs/prescreen-t<N>.out`,
+  `logs/run_bench-<part>.out` (`logs/run_bench-threads.out` for the thread curve),
+  `logs/gen_scale.out`, `logs/scale_probe.out`.
 - **Watch:** `kill -0 $(cat logs/chain.pid)`. **Stop:** kill that PID and its children;
   relaunching resumes.
 - **Budget:** write a unix time to `DEADLINE` to impose one; the guard rereads it.
 - **Bring back:** everything but `sources/`, `cache/` and `target-build/`, for
   `analyse.py` and `check_scale.py` on the dev host.
+
+## Setting up the thesis sweep (after the pilot)
+
+On the node, beside the pilot's run dir (`P`), make the thesis run dir (`T`):
+
+    mkdir "$T" && cd "$P"
+    cp -a .git .gitignore README.md COMMIT scripts src groundtruth oxford "$T"/
+    cp -al sources "$T"/sources          # hard links; sources/gen holds the pilot's generated scales
+    cp -a prescreen "$T"/pilot-prescreen # the tier gate's prescreen estimates
+    mkdir "$T"/logs
+
+No `PILOT` marker. Then, in `T`:
+1. Set `sweep.PAPER_THREADS` from the pilot's thread curve and `sweep.SCALE_EST_MIN` from
+   `logs/check_scale.out` (probe times), and commit both in the harness's git repository.
+2. If the freeze commit is not the pilot's `COMMIT`: re-archive `src/` on the dev host
+   (Task 12 of kermit's `docs/superpowers/plans/2026-11-18-thesis-sweep-tiers.md`), copy it
+   over, and smoke-run the changed commit.
+3. Write `DEADLINE` (a unix time, or `0`).
+4. `scripts/build.sh > logs/build.log 2>&1`, then launch as above.
 
 ## What changed from the prepared sweep
 
@@ -157,13 +222,14 @@ On a host with more than one node, `pin.sh` refuses to run without `numactl` on 
   and their default-Layout steps run once instead of twice, and `analyse.py` no longer prints
   the cardinality / cost-based ratio. Since kermit 6359b05a, cost-based also gives the binary
   hash join its own left-deep join order (`--join-order`, `docs/optimisers/cost-based-join-order.md`);
-  COMMIT (b912016f) predates it, so the index cell still runs the derived order until COMMIT
-  moves. Backup of the scripts before the edit: `../pilot-backups/`.
+  COMMIT has moved to 6359b05a, so the index cell runs the cost-based join order. Backup of
+  the scripts before the edit: `../pilot-backups/`.
 
 - **Portable:** every source dataset is in `sources/` (`sources/README.md`); `sweep.py` and
   `stage.py` read nothing outside the run dir (Oxford's copies are checked against their
   recorded digests; their `~/.cache` originals stay on the dev host); `build.sh` reads no
-  repository (`src/` ships as the archive of COMMIT, b912016f since 2026-11-12) and builds with 8 jobs;
+  repository (`src/` ships as the archive of COMMIT, 6359b05a since 2026-11-18) and builds
+  with 8 jobs;
   `environment.sh` records Intel and NUMA settings.
 - **`PILOT` marker** (`sweep.PILOT`): Criterion 10 samples (`sweep.SAMPLES`, which
   `run_bench.sh` now reads), the trimmed sets, replicate 1 only, no default deadline, and
@@ -178,6 +244,12 @@ On a host with more than one node, `pin.sh` refuses to run without `numactl` on 
   estimates them with `end-to-end` and lazy's fresh build per sample, `make_plan.py` adds the
   units, and `analyse.py` prints the `end_to_end` and ablation tables. The `lz` arm's
   estimate and its new `end-to-end` follow the same sets, so the old `lz` steps change too.
+- **Tiers (the user, 2026-11-18).** See "Tiers". The harness is a git repository since then
+  (`scripts/`, `README.md`); the backup before the change is
+  `../pilot-backups/pilot-2026-11-10-scripts-README-2026-11-18-tiers.tar`. New: `ksweep.py`,
+  `scripts/tests/` (pytest for the tier table, the probes, the K arithmetic, the frozen sets,
+  and `compare_plans.py`). LSQB joined as a tier-3 workload (`sources/lsqb/`). `COMMIT` moved
+  to 6359b05a.
 
 ## Expected cost
 
@@ -199,6 +271,7 @@ roughly 3–5 h with the engine phase. The scale phase depends on what the candi
 which is what it measures: H2O 1e8 and SNAP `com-youtube` in under an hour each, WatDiv 1000
 a couple of hours (an hour of preprocessing, then the probes; its incoming-star templates
 time out at 300 s each), H2O 1e9 several hours. So 12–24 h before H2O 1e9, which is last.
+The pilot now measures each tier's cost (`logs/review-<part>.out`).
 
 ## Validation (dev host, 2026-11-10)
 
