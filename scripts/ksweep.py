@@ -120,6 +120,7 @@ def select(rec: dict, sets: dict, cap: int) -> dict:
                     continue
                 cells = [x for x in pick["cells"] if x in cells_of(b, q)]
                 ph = phases(bench, q, cells)
+                cells = [x for x in cells if x in ph]  # a cell without a time is not swept
                 pairs = [{"a": p["a"], "b": p["b"], "k_star": k_star(*ph[p["a"]], *ph[p["b"]])}
                          for p in pick["pairs"] if p["a"] in ph and p["b"] in ph]
                 if not pairs:
