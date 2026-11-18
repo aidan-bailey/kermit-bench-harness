@@ -171,6 +171,7 @@ scale_stages() { # scale_stages <tier>: generate (skipped when the output exists
         if [ "$cand" = h2o1e8 ]; then
             threads; rc=$?
             [ $rc -eq 1 ] && touch "$failed_mark"
+            [ $rc -eq 2 ] && rm -f "$failed_mark"  # this launch's loss is the deadline's: it cuts
             [ $rc -eq 0 ] || continue
         fi
         rm -f "$failed_mark"; touch "$done_mark"
