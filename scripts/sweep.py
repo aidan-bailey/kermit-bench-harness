@@ -347,3 +347,141 @@ def unit_tier(tag: str, cell: str, arm: str, rep: int = 1) -> int | None:
     else:
         t = 3
     return max(t, 2) if rep >= 2 else t
+
+
+# The plan files, in run order (make_plan.py --part, chain.sh): tier 2 is split so that its
+# scale stages and thread curve run after its replicate 2 and once-only units and before its
+# replicate 3, which the deadline cuts first.
+PLAN_PARTS = {"t1": 1, "t2": 2, "t2r3": 2, "t3": 3}
+# The scale stages of each tier (chain.sh `scale_stages`), in order, with their deadline
+# estimates in minutes. They cover the probes only: the thesis sweep reuses the pilot's
+# generated data (README, "Setting up the thesis sweep"). Replace the estimates with the
+# pilot's measured probe times (logs/check_scale.out) before the thesis sweep; the pilot has
+# no deadline. The thread curve runs after H2O 1e8 and has run_bench.sh's own guard.
+SCALE_STAGES = {2: [("h2o1e8", "sw-h2o-1e8"), ("rmat24u", "sw-rmat-24-uniform"),
+                    ("rmat24m", "sw-rmat-24-mild")],
+                3: [("snapyt", "sw-snap-youtube"), ("wd1000", "sw-wd1000"),
+                    ("h2o1e9", "sw-h2o-1e9"), ("rmat24g", "sw-rmat-24-graph500")]}
+SCALE_EST_MIN = {"h2o1e8": 60, "rmat24u": 300, "rmat24m": 300, "snapyt": 60, "wd1000": 180,
+                 "h2o1e9": 360, "rmat24g": 300}
+# The pilot's prescreen rows: a copy of its prescreen/ dir, made by hand when the thesis run
+# dir is set up (README). The tier gate estimates each tier's prescreen from them, since the
+# pilot ran every probe on the same node. Absent in the pilot, whose estimates are then 0.
+PILOT_PRESCREEN = RUN / "pilot-prescreen"
+PROBE_START_S = 10.0  # per probe beyond its queries: the quiet gate, process start, calib
+# The order prescreen.sh's loops visited the workloads in before the tiers, then LSQB.
+PRESCREEN_ORDER = ["wd", "lubm", "ox", "rmat", "h2o", "snap", "job", "lsqb"]
+# prescreen.sh's H2O guards before the tiers: (cell, make_plan.py arm, guard, flags).
+H2O_GUARDS = [
+    ("tree", "p8", "parallel8", "--ds-build tree-trie=parallel:8"),
+    ("column", "inc", "incremental", "--ds-build column-trie=incremental"),
+    ("hash", "inc", "incremental", "--ds-build hash-trie=incremental"),
+    ("hash", "r8", "radix8", "--ds-build hash-trie=radix:8"),
+    ("hash", "p8", "parallel8", "--ds-build hash-trie=parallel:8"),
+    ("hash", "rt", "root-tuples", "--ds-config root-capacity=tuples"),
+    ("hash", "ps8", "presized8", "--ds-config root-capacity=tuples --ds-build hash-trie=presized:8"),
+    ("hash", "a2", "alg2", "--ds-config root-capacity=tuples,child-capacity=tuples,load-factor=0.8"),
+    ("hash", "pr", "pruning-on", "--ds-layout-pruning on"),
+    ("hash", "lz", "lazy", "--ds-layout-expansion lazy"),
+    ("hash", "fx", "fxhash", "--ds-layout-hasher fxhash"),
+]
+
+
+class Probe(NamedTuple):
+    bench: str  # the prescreen variant, `<name>-pre`
+    cell: str
+    opt: str
+    arm: str    # probe.py's --arm: `default` or a guard name
+    flags: str  # probe.py's --arm-flags ("" for none)
+    out: str    # the file its rows go to, relative to the run dir
+
+
+def probes(tier: int) -> list[Probe]:
+    """Tier `tier`'s prescreen probes, in the order prescreen.sh ran them before the tiers:
+    the shared cells, the index cell, the engines, then the guards (seek-linear, H2O's, keys,
+    the paper unit, its ablation, materialize), each kept when unit_tier puts its unit in
+    this tier. Tier 2 adds WatDiv under `cardinality` on the shared cells, into
+    prescreen/cardinality.jsonl, which select_queries.py never reads: a killed cardinality
+    probe must not drop a cell from the cost-based sets tier 1 has timed."""
+    main, out = "prescreen/probe.jsonl", []
+    names = {tag: [n for n, _ in WORKLOADS[tag]] for tag in PRESCREEN_ORDER}
+
+    def add(tag, name, cell, opt, unit_arm, arm="default", flags=""):
+        if unit_tier(tag, cell, unit_arm) == tier:
+            out.append(Probe(f"{name}-pre", cell, opt, arm, flags, main))
+
+    for tag in PRESCREEN_ORDER:
+        for o in OPTS:
+            for c in CELLS:
+                for n in names[tag]:
+                    add(tag, n, c, o, "default")
+    for tag in PRESCREEN_ORDER:
+        for n in names[tag]:
+            add(tag, n, INDEX, "cost-based", "default")
+    for tag in PRESCREEN_ORDER:
+        for n in names[tag]:
+            add(tag, n, "duckdb", "cost-based", "default")
+            add(tag, n, "nemo", "cost-based", "default", "default", "--materialize")
+    for tag, n in (("wd", "sw-wd"), ("lubm", "sw-lubm")):
+        if n in names[tag]:
+            for c in ("tree", "column"):
+                add(tag, n, c, "cost-based", "sl", "seek-linear", "--ds-layout-seek linear")
+    for n in names["h2o"]:
+        for c, arm, guard, flags in H2O_GUARDS:
+            add("h2o", n, c, "cost-based", arm, guard, flags)
+    for tag in PRESCREEN_ORDER:
+        for n in names[tag]:
+            add(tag, n, "hash", "cost-based", "ky", "keys", "--ds-layout-levels keys")
+    for tag in PRESCREEN_ORDER:
+        for n in names[tag]:
+            add(tag, n, "hash", "cost-based", PAPER[0], PAPER[1], PAPER[2])
+    for arm, guard, flags in PAPER_ABLATION:
+        for n in names["rmat"]:
+            add("rmat", n, "hash", "cost-based", arm, guard, flags)
+    for tag in PRESCREEN_ORDER:
+        for n in names[tag]:
+            for c in (*CELLS, INDEX):
+                add(tag, n, c, "cost-based", "mat", "materialize", "--materialize")
+    if tier == 2 and "sw-wd" in names["wd"]:
+        out += [Probe("sw-wd-pre", c, "cardinality", "default", "", "prescreen/cardinality.jsonl")
+                for c in CELLS]
+    return out
+
+
+def prescreen_minutes(tier: int, pilot: Path = PILOT_PRESCREEN) -> float:
+    """Tier `tier`'s prescreen in minutes, from the pilot's rows for the same probes: each
+    query's describe interval, the watchdog for one that timed out or was killed, and
+    PROBE_START_S per probe. 0.0 when there are no pilot rows (the pilot itself)."""
+    rows = collections.defaultdict(list)
+    for f in sorted(pilot.glob("*.jsonl")) if pilot.is_dir() else []:
+        for line in f.read_text().splitlines():
+            r = json.loads(line)
+            if r.get("label") == "pre":
+                rows[(r["bench"], r["cell"], r["optimiser"], r["arm"])].append(r)
+    if not rows:
+        return 0.0
+    s = 0.0
+    for p in probes(tier):
+        watchdog = RMAT_TIMEOUT_S if p.bench.startswith("sw-rmat-") else QUERY_TIMEOUT_S
+        s += PROBE_START_S + sum(
+            r["interval_s"] if r.get("interval_s") is not None
+            else watchdog if r["status"] in ("timeout", "killed") else 0.0
+            for r in rows[(p.bench, p.cell, p.opt, p.arm)])
+    return round(s / 60, 1)
+
+
+if __name__ == "__main__":
+    import argparse
+
+    ap = argparse.ArgumentParser(description="The tiers' lists, for the shell scripts.")
+    ap.add_argument("what", choices=["probes", "prescreen-minutes", "scale-stages"])
+    ap.add_argument("--tier", type=int, choices=TIERS, required=True)
+    a = ap.parse_args()
+    if a.what == "probes":  # prescreen.sh: one TSV line per probe, "-" for no flags
+        for p in probes(a.tier):
+            print("\t".join((p.bench, p.cell, p.opt, p.arm, p.flags or "-", p.out)))
+    elif a.what == "prescreen-minutes":  # chain.sh's tier gate
+        print(prescreen_minutes(a.tier))
+    else:  # chain.sh `scale_stages`
+        for cand, bench in SCALE_STAGES.get(a.tier, []):
+            print(cand, bench, SCALE_EST_MIN[cand], sep="\t")

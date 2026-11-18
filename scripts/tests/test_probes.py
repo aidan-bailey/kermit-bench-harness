@@ -1,0 +1,94 @@
+"""sweep.probes against prescreen.sh's probes before the tiers (2026-11-18), restated here
+loop by loop, and sweep.prescreen_minutes on synthetic pilot rows."""
+
+import json
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from sweep import (CELLS, OPTS, PAPER, PAPER_ABLATION, PROBE_START_S, QUERY_TIMEOUT_S, TIERS,  # noqa: E402
+                   WORKLOADS, prescreen_minutes, probes)
+
+OLD_TAGS = ["wd", "lubm", "ox", "rmat", "h2o", "snap", "job"]
+RT = "--ds-config root-capacity=tuples"
+
+
+def reference():
+    """prescreen.sh's loops as they stood on 2026-11-18, as (bench, cell, opt, arm, flags)."""
+    names = {t: [n for n, _ in WORKLOADS[t]] for t in OLD_TAGS}
+    every = [n for t in OLD_TAGS for n in names[t]]
+    ref = []
+    for t in OLD_TAGS:
+        for o in OPTS:
+            for c in ("tree", "column", "hash"):
+                ref += [(f"{n}-pre", c, o, "default", "") for n in names[t]]
+    ref += [(f"{n}-pre", "index", "cost-based", "default", "") for n in every]
+    for n in every:
+        ref += [(f"{n}-pre", "duckdb", "cost-based", "default", ""),
+                (f"{n}-pre", "nemo", "cost-based", "default", "--materialize")]
+    for n in ("sw-wd", "sw-lubm"):
+        ref += [(f"{n}-pre", c, "cost-based", "seek-linear", "--ds-layout-seek linear")
+                for c in ("tree", "column")]
+    for n in ("sw-h2o", "sw-h2o-sorted"):
+        b = f"{n}-pre"
+        ref += [(b, "tree", "cost-based", "parallel8", "--ds-build tree-trie=parallel:8"),
+                (b, "column", "cost-based", "incremental", "--ds-build column-trie=incremental"),
+                (b, "hash", "cost-based", "incremental", "--ds-build hash-trie=incremental"),
+                (b, "hash", "cost-based", "radix8", "--ds-build hash-trie=radix:8"),
+                (b, "hash", "cost-based", "parallel8", "--ds-build hash-trie=parallel:8"),
+                (b, "hash", "cost-based", "root-tuples", RT),
+                (b, "hash", "cost-based", "presized8", f"{RT} --ds-build hash-trie=presized:8"),
+                (b, "hash", "cost-based", "alg2",
+                 "--ds-config root-capacity=tuples,child-capacity=tuples,load-factor=0.8"),
+                (b, "hash", "cost-based", "pruning-on", "--ds-layout-pruning on"),
+                (b, "hash", "cost-based", "lazy", "--ds-layout-expansion lazy"),
+                (b, "hash", "cost-based", "fxhash", "--ds-layout-hasher fxhash")]
+    ref += [(f"{n}-pre", "hash", "cost-based", "keys", "--ds-layout-levels keys") for n in every]
+    ref += [(f"{n}-pre", "hash", "cost-based", PAPER[1], PAPER[2]) for n in every]
+    for _, g, f in PAPER_ABLATION:
+        ref += [(f"{n}-pre", "hash", "cost-based", g, f) for n in names["rmat"]]
+    for n in every:
+        ref += [(f"{n}-pre", c, "cost-based", "materialize", "--materialize")
+                for c in ("tree", "column", "hash", "index")]
+    return ref
+
+
+def key(p):
+    return (p.bench, p.cell, p.opt, p.arm, p.flags)
+
+
+def test_no_probe_is_in_two_tiers():
+    got = [key(p) for t in TIERS for p in probes(t)]
+    assert len(got) == len(set(got))
+
+
+def test_the_tiers_cover_todays_prescreen_and_add_only_the_new_probes():
+    got = {key(p) for t in TIERS for p in probes(t)}
+    card = {("sw-wd-pre", c, "cardinality", "default", "") for c in CELLS}
+    lsqb = {(f"{n}-pre", c, "cost-based", "default", "") for n, _ in WORKLOADS["lsqb"]
+            for c in ("tree", "column", "hash", "index")}
+    assert got == set(reference()) | card | lsqb
+
+
+def test_each_tier_keeps_todays_order():
+    ref = reference()
+    for t in TIERS:
+        mine = [key(p) for p in probes(t) if p.opt != "cardinality" and not p.bench.startswith("sw-lsqb-")]
+        assert mine == [k for k in ref if k in set(mine)]
+
+
+def test_cardinality_probes_go_to_their_own_file():
+    card = [p for p in probes(2) if p.opt == "cardinality"]
+    assert len(card) == 3 and {p.out for p in card} == {"prescreen/cardinality.jsonl"}
+    assert {p.out for t in TIERS for p in probes(t) if p.opt != "cardinality"} == {"prescreen/probe.jsonl"}
+
+
+def test_prescreen_minutes(tmp_path):
+    assert prescreen_minutes(3, tmp_path) == 0.0  # no pilot rows: no estimate
+    rows = [{"label": "pre", "bench": "sw-wd-pre", "cell": "tree", "optimiser": "cost-based",
+             "arm": "seek-linear", "query": "q1", "status": "verified", "interval_s": 30.0},
+            {"label": "pre", "bench": "sw-wd-pre", "cell": "tree", "optimiser": "cost-based",
+             "arm": "seek-linear", "query": "q2", "status": "timeout"}]
+    (tmp_path / "probe.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    n = len(probes(3))
+    assert prescreen_minutes(3, tmp_path) == round((n * PROBE_START_S + 30.0 + QUERY_TIMEOUT_S) / 60, 1)
