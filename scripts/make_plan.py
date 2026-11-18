@@ -11,6 +11,18 @@ log; its `--name` is the short `s<seq>` (Criterion truncates directory names at 
 and `bench run` refuses groups that clash there), so every step has its own Criterion
 directory (#98).
 
+The tiers (the user, 2026-11-18; sweep.unit_tier): `make_plan.py --part <part>` prints one
+part of sweep.PLAN_PARTS, the steps whose unit is in that part's tier, in the order below:
+`t1`, `t2` (replicate 2, then tier 2's once-only units), `t2r3` (replicate 3) and `t3`.
+chain.sh runs the scale stages and the thread curve between `t2` and `t2r3`. Ids start with
+the part (`t1_0001-…`): run_bench.sh names a step's Criterion group `s<id up to its first
+dash>`, which must stay unique across the parts. The K sweep's steps (ksweep.json, phase
+`k-r<n>`) are one `end-to-end` step per (benchmark, query, cell, K), arm `k<K>`, flags
+`--queries-per-build K`; one estimated over sweep.K_STEP_MAX_MIN is left out and listed in
+ksweep-dropped-<part>.tsv, which review.py reports.
+
+    python3 -I scripts/make_plan.py --part t1 > plan-t1.tsv
+
 Every step runs every structure's default Layouts and build unless its arm says otherwise,
 with Criterion 20 samples / 1 s / 1 s for the time metrics, and `--verify`.
 
@@ -82,14 +94,15 @@ materialize runs on a fresh build per sample (it changes the built state).
 
 from __future__ import annotations
 
+import argparse
 import json
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from sweep import (CALIB, E2E_GUARDS, ENGINES, INDEX, KERMIT_ENGINE_UNITS, LAZY_GUARDS,  # noqa: E402
-                   OPT_SHORT, OPTS, PAPER, PAPER_ABLATION, PILOT, RUN, THREADS, WORKLOADS,
-                   opt_bench, query_seconds)
+from sweep import (CALIB, E2E_GUARDS, ENGINES, INDEX, K_STEP_MAX_MIN, KERMIT_ENGINE_UNITS,  # noqa: E402
+                   LAZY_GUARDS, OPT_SHORT, OPTS, PAPER, PAPER_ABLATION, PILOT, PLAN_PARTS, RUN,
+                   THREADS, WORKLOADS, is_k_arm, opt_bench, query_seconds, unit_tier)
 
 RT = "--ds-config root-capacity=tuples"
 A2 = "--ds-config root-capacity=tuples,child-capacity=tuples,load-factor=0.8"
@@ -139,7 +152,7 @@ GUARD = {("sl", "tree"): "seek-linear", ("sl", "column"): "seek-linear",
 def guard_of(arm, cell):
     return GUARD.get((arm, cell), GUARD.get(arm))
 DEFAULTS = [("tree", "default", "-"), ("column", "default", "-"), ("hash", "default", "-")]
-TAGS = ["wd", "lubm", "h2o", "snap", "job", "ox", "rmat"]
+TAGS = ["wd", "lubm", "h2o", "snap", "job", "ox", "rmat", "lsqb"]
 SHORT = {"wd": "wd", "lubm": "lb", "h2o": "h2o", "snap": "snap"}
 # Replicates per workload (the user, 2026-10-25: the hybrid, after A's ~45-50 h): WatDiv and
 # LUBM keep 3, since their effects are small and their queries short (LUBM ~1.3x run-to-run
@@ -155,7 +168,7 @@ SHORT = {"wd": "wd", "lubm": "lb", "h2o": "h2o", "snap": "snap"}
 # reference and the fallback until R-MAT lands and reproduces its findings.
 # R-MAT (the user, 2026-11-12) takes the 3 replicates Oxford had before its demotion: it is
 # the scale and skew workload now, and its Criterion sets are its short queries.
-REPS = {"wd": 3, "lubm": 1, "h2o": 1, "snap": 1, "job": 1, "ox": 1, "rmat": 3}
+REPS = {"wd": 3, "lubm": 1, "h2o": 1, "snap": 1, "job": 1, "ox": 1, "rmat": 3, "lsqb": 1}
 # The seek arms change how a trie is searched, not how it is built: iteration only.
 ITER_ONLY_ARMS = {"sl", "sb"}
 
@@ -199,9 +212,19 @@ def threads_plan() -> int:
 
 
 def main() -> int:
-    if sys.argv[1:] == ["threads"]:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("mode", nargs="?", choices=["threads"])
+    ap.add_argument("--part", choices=list(PLAN_PARTS))
+    a = ap.parse_args()
+    if a.mode == "threads":
         return threads_plan()
+    if a.part is None:
+        ap.error("--part is required (sweep.PLAN_PARTS)")
+    want = PLAN_PARTS[a.part]
     sets = json.loads((RUN / "queries.json").read_text())
+    kfile = RUN / "ksweep.json"
+    ksweep = json.loads(kfile.read_text()) if kfile.exists() else {"entries": []}
+    dropped = []  # K-sweep steps over K_STEP_MAX_MIN: ksweep-dropped-<part>.tsv
     rec = {}
     for l in (RUN / "prescreen/probe.jsonl").read_text().splitlines():
         r = json.loads(l)
@@ -214,12 +237,12 @@ def main() -> int:
     def oset(tag, bench, opt):  # the per-optimiser sets (select_queries.py, amendment 2)
         return bset(tag, bench)["by_opt"][opt]
 
-    def est_min(tag, base, cell, opt, arm, metrics):
+    def est_min(tag, base, cell, opt, arm, metrics, query="-", k=1):
         if base == "triangle":
             return 0.2
         sets = (bset(tag, base)["index"] if cell == INDEX
                 else bset(tag, base)["engines"][cell] if cell in ENGINES else oset(tag, base, opt))
-        qs = sets["side" if metrics == "side" else "criterion"]
+        qs = sets["side" if metrics == "side" else "criterion"] if query == "-" else [query]
         # A probe that fell back to single invocations (a timeout, a kill, a skip) records
         # no calib; take the benchmark's slowest calib on any cell or optimiser instead.
         c = rec.get((base, cell, opt, "default", CALIB))
@@ -234,7 +257,7 @@ def main() -> int:
             elif arm in ("sl", "sb"):  # unguarded: 10x linear, 1.5x binary (2026-10-07 WatDiv)
                 f = 10 if arm == "sl" else 1.5
                 r = {**r, "count_s": f * r["count_s"], "interval_s": r["interval_s"] + (f - 1) * r["count_s"]}
-            s += query_seconds(r, metrics, lazy=guard in LAZY_GUARDS, mutates=cell == "nemo")
+            s += query_seconds(r, metrics, lazy=guard in LAZY_GUARDS, mutates=cell == "nemo", k=k)
         return round(1.1 * s / 60 + 0.05, 2)
 
     def arm_kept(tag, bench, cell, arm):
@@ -244,10 +267,17 @@ def main() -> int:
 
     rows = []
 
-    def add(phase, tag, base, cell, opt, metrics, rep, arm, flags):
+    def add(phase, tag, base, cell, opt, metrics, rep, arm, flags, query="-", k=1):
+        # This part's tier only: another tier's units may lack the probe rows their estimates
+        # read, since that tier's prescreen may not have run yet.
+        if unit_tier(tag, cell, arm, rep) != want:
+            return
         bench = base if base == "triangle" else opt_bench(base, opt, side=metrics == "side", cell=cell)
-        rows.append((phase, tag, bench, base, "-", cell, opt, metrics, rep, arm, flags,
-                     est_min(tag, base, cell, opt, arm, metrics)))
+        est = est_min(tag, base, cell, opt, arm, metrics, query, k)
+        if is_k_arm(arm) and est > K_STEP_MAX_MIN:
+            dropped.append((base, query, cell, k, est))
+            return
+        rows.append((phase, tag, bench, base, query, cell, opt, metrics, rep, arm, flags, est))
 
     for opt in OPTS:
         for cell, arm, flags in DEFAULTS:
@@ -314,6 +344,16 @@ def main() -> int:
                         add("side-engines", tag, bench, e, opt, "side", 1, "default",
                             "--materialize" if e == "nemo" else "-")
 
+    def ksweep_steps(r):
+        """The K sweep (ksweep.json; spec section 3): one `end-to-end` step per (benchmark,
+        query, cell, K), `--queries-per-build K`, on the shared Criterion set (the index
+        cell's own on the index cell), in every replicate its workload runs."""
+        for e in rotated([e for e in ksweep["entries"] if r <= REPS[e["tag"]]], r, 1):
+            for cell in rotated(e["cells"], r, 1):
+                for k in e["ks"]:
+                    add(f"k-r{r}", e["tag"], e["bench"], cell, "cost-based", "end-to-end", r,
+                        f"k{k}", f"--queries-per-build {k}", query=e["query"], k=k)
+
     # The pilot runs replicate 1 only (with its side timing and the engine phase), and no
     # LUBM extra replicates.
     for r in ((1,) if PILOT else (1, 2, 3)):
@@ -327,11 +367,20 @@ def main() -> int:
                         cells.append(INDEX)
                     for cell in cells:
                         add(f"side-r{r}", tag, bench, cell, opt, "side", r, "default", "-")
+        ksweep_steps(r)
         if r == 1:
             engine_phase()
     for r in ():  # LUBM's extra replicates 4-5, dropped 2026-11-10 (REPS)
         replicate(r, "extra", ["lubm"])
 
+    # Tier 2 runs in two parts (sweep.PLAN_PARTS): `t2` is replicate 2, then the once-only
+    # units (replicate 1's); `t2r3` is replicate 3, which the deadline cuts first.
+    if a.part == "t2":
+        rows = sorted((row for row in rows if row[8] != 3), key=lambda row: row[8] != 2)
+    elif a.part == "t2r3":
+        rows = [row for row in rows if row[8] == 3]
+    (RUN / f"ksweep-dropped-{a.part}.tsv").write_text(
+        "".join("\t".join(map(str, d)) + "\n" for d in dropped))
     for i, row in enumerate(rows, 1):
         phase, tag, bench, base, query, cell, opt, metrics, rep, arm, flags, est = row
         short = SHORT.get(tag) or ("tri" if tag == "tri" else "j" + base.removeprefix("sw-job-"))
@@ -344,10 +393,12 @@ def main() -> int:
         if tag == "rmat":  # sw-rmat-graph500-s14 -> rg14, sw-rmat-mild-s20 -> rm20
             skew, n = base.removeprefix("sw-rmat-").split("-s")
             short = "r" + skew[0] + n
+        if tag == "lsqb":  # sw-lsqb-sf01 -> l01, sw-lsqb-sf10 -> l10
+            short = "l" + base.removeprefix("sw-lsqb-sf")
         if metrics == "side":
             short += "s"
         arm_part = "" if arm == "default" else f"-{arm}"
-        sid = f"{i:04d}-{short}-{OPT_SHORT[opt]}-{cell}{arm_part}-r{rep}"
+        sid = f"{a.part}_{i:04d}-{short}-{OPT_SHORT[opt]}-{cell}{arm_part}-r{rep}"
         print("\t".join(map(str, (sid, phase, bench, query, cell, opt, metrics, rep, arm, flags, est))))
     return 0
 
