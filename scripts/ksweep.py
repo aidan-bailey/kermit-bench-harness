@@ -53,6 +53,7 @@ def k_values(pairs: list[dict]) -> list[int]:
 def spread(items: list, cap: int) -> list:
     """At most `cap` (1 or 3) of `items`, which are sorted: the first, the middle and the
     last, or the middle alone."""
+    assert cap in (1, 3), cap
     if len(items) <= cap:
         return list(items)
     idx = [len(items) // 2] if cap == 1 else sorted({0, len(items) // 2, len(items) - 1})
@@ -70,12 +71,19 @@ def select(rec: dict, sets: dict, cap: int) -> dict:
     K* is in (1, K_STAR_MAX], at most `cap` of them spread over their smallest K*; on R-MAT,
     also every other scale of a pick's skew where its query is in the Criterion set (linked:
     the pick's cells and K values, so the crossover is measured against scale too; a linked
-    query leaves `rejected`)."""
+    query leaves `rejected`). A linked pair's K* is that scale's own, which may be None (equal
+    iterations) or at most 1 (no crossover in range there); a link where none of the pick's
+    pairs ran is skipped."""
     entries, rejected = [], {}
 
     def phases(bench, q, cells):
-        return {c: ((r := rec[(bench, c, "cost-based", "default", q)])["build_s"] or 0.0,
-                    r["count_s"] or 0.0) for c in cells}
+        """cell -> (build s, iteration s), leaving out a cell whose probe lacks either time."""
+        out = {}
+        for c in cells:
+            r = rec[(bench, c, "cost-based", "default", q)]
+            if r["build_s"] is not None and r["count_s"] is not None:
+                out[c] = (r["build_s"], r["count_s"])
+        return out
 
     def cells_of(b, q):
         return [*b["cells"], *([INDEX] if q in b["index"]["criterion"] else [])]
@@ -114,6 +122,8 @@ def select(rec: dict, sets: dict, cap: int) -> dict:
                 ph = phases(bench, q, cells)
                 pairs = [{"a": p["a"], "b": p["b"], "k_star": k_star(*ph[p["a"]], *ph[p["b"]])}
                          for p in pick["pairs"] if p["a"] in ph and p["b"] in ph]
+                if not pairs:
+                    continue  # neither cell of any of the pick's pairs ran here: nothing to compare
                 entries.append({"tag": tag, "bench": bench, "query": q, "pairs": pairs,
                                 "cells": cells, "ks": pick["ks"], "linked_from": pick["bench"]})
                 chosen.add((bench, q))
