@@ -1,6 +1,6 @@
 """Writes plan.tsv: one step per line, in run order.
 
-    python3 -I scripts/make_plan.py > plan.tsv
+    python3 -I scripts/make_plan.py --part <t1|t2|t2r3|t3> > plan-<part>.tsv
 
 Columns: id, phase, bench, query ("-" = all), cell, optimiser, metrics (space-separated, or
 `side`), replicate, arm, flags ("-" = none), est_min. The bench is the per-optimiser

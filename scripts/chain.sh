@@ -41,6 +41,9 @@ fail() { echo "FAILED $1 $(date -Is)"; exit 1; }
 echo "CHAIN_START $(date -Is) pid $$"
 echo $$ > logs/chain.pid
 [ -x "bin/kermit-$(cut -c1-7 COMMIT)" ] || fail "no binary bin/kermit-$(cut -c1-7 COMMIT) (scripts/build.sh)"
+# The thesis sweep's budget is the user's (review.py refuses to guess one): stop now, not
+# after tier 1's prescreen. The pilot writes DEADLINE 0 itself.
+[ -f PILOT ] || [ -f DEADLINE ] || fail "no DEADLINE: write the budget by hand (a unix time, or 0 for none)"
 # Placement (pin.sh) needs numactl on a host with more than one NUMA node.
 scripts/pin.sh serial true || fail "pin.sh cannot place a step (numactl on PATH?)"
 setsid nohup python3 -I scripts/host_sampler.py "$W" > logs/sampler.out 2>&1 < /dev/null &

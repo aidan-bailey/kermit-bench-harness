@@ -463,6 +463,9 @@ def prescreen_minutes(tier: int, pilot: Path = PILOT_PRESCREEN) -> float:
             if r.get("label") == "pre" and r["query"] != CALIB:
                 rows[(r["bench"], r["cell"], r["optimiser"], r["arm"])].append(r)
     if not rows:
+        if not PILOT:
+            print(f"prescreen-minutes: no pilot rows in {pilot}, so tier {tier}'s prescreen is "
+                  "estimated at 0 (README, \"Setting up the thesis sweep\")", file=sys.stderr)
         return 0.0
     s, unmatched = 0.0, 0
     for p in probes(tier):
