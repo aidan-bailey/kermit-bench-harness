@@ -83,6 +83,7 @@ def test_a_moved_set_exits_4_and_writes_nothing(tmp_path):
     (tmp_path / "queries-t1.json").write_text(json.dumps({"wd": sets()["wd"]}))  # sw-wd had q1
     r = run_select(tmp_path, 2)
     assert r.returncode == 4, r.stdout + r.stderr
+    assert "criterion" in r.stdout, r.stdout
     assert not (tmp_path / "queries-t2.json").exists() and not (tmp_path / "queries.json").exists()
 
 
