@@ -223,7 +223,10 @@ No `PILOT` marker. Then, in `T`:
   the cardinality / cost-based ratio. Since kermit 6359b05a, cost-based also gives the binary
   hash join its own left-deep join order (`--join-order`, `docs/optimisers/cost-based-join-order.md`);
   COMMIT has moved to 6359b05a, so the index cell runs the cost-based join order. Backup of
-  the scripts before the edit: `../pilot-backups/`.
+  the scripts before the edit: `../pilot-backups/`. The one exception is tier 2's WatDiv under
+  `cardinality` (the tiers, 2026-11-18): single verified runs on the three shared cells, in
+  `prescreen/cardinality.jsonl`, for the threat-to-validity paragraph on running one optimiser;
+  they never shape a query set or a timed step.
 
 - **Portable:** every source dataset is in `sources/` (`sources/README.md`); `sweep.py` and
   `stage.py` read nothing outside the run dir (Oxford's copies are checked against their
