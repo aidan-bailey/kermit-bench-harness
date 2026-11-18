@@ -330,7 +330,9 @@ def unit_tier(tag: str, cell: str, arm: str, rep: int = 1) -> int | None:
     """The tier of a plan unit or a prescreen probe's unit: its workload tag (`tri` for the
     sanity steps), cell (a shared cell, INDEX or an engine), arm (`default`, `e2e`, `mat`, a
     make_plan.py arm name, or `k<K>` for a K-sweep step) and replicate. Replicates 2-3 are
-    tier 2 at the earliest. None: not in the sweep (LSQB runs its four cells and `e2e`)."""
+    tier 2 at the earliest. None: not in the sweep (LSQB runs its four cells and `e2e`).
+    The units outside make_plan.py's replicates (the thread curve, the scale probes, WatDiv
+    under cardinality) are tiered by their callers (`SCALE_STAGES`, `probes`), not here."""
     if tag == "lsqb" and (cell in ENGINES or arm not in LSQB_UNITS):
         return None
     w = WORKLOAD_TIER[tag]

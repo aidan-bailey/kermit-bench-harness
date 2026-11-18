@@ -76,3 +76,29 @@ def test_every_workload_has_a_tier():
 def test_k_arms():
     assert is_k_arm("k1") and is_k_arm("k256")
     assert not is_k_arm("ky") and not is_k_arm("k") and not is_k_arm("default")
+
+
+def test_every_arm_make_plan_plans_has_its_tier():
+    """The arm lists make_plan.py plans from, each on the workloads it runs on: a misspelt arm
+    name would fall through to tier 3 and fail here."""
+    import make_plan
+
+    def tiers(tag, units):
+        return {(cell, arm): unit_tier(tag, cell, arm) for cell, arm, _ in units}
+
+    for tag in ("wd", "lubm"):
+        assert tiers(tag, make_plan.ITER_ARMS) == {
+            (c, a): 2 if a == "ky" else 3 for c, a, _ in make_plan.ITER_ARMS}
+    assert tiers("h2o", make_plan.H2O_ARMS) == {
+        (c, a): 2 if a in ("ky", "p8", "ps8") else 3 for c, a, _ in make_plan.H2O_ARMS}
+    for tag in ("snap", "job", "rmat"):
+        assert tiers(tag, make_plan.KEYS_ARMS) == {("hash", "ky"): 2}
+    assert tiers("ox", make_plan.KEYS_ARMS) == {("hash", "ky"): 3}
+    assert tiers("rmat", make_plan.PAPER_ABLATION_ARMS) == {
+        ("hash", a): 2 for _, a, _ in make_plan.PAPER_ABLATION_ARMS}
+    for tag in make_plan.TAGS:
+        w = WORKLOAD_TIER[tag]
+        assert tiers(tag, [make_plan.PAPER_UNIT]) == {("hash", PP8): None if tag == "lsqb" else w}
+        assert unit_tier(tag, "tree", "e2e") == w
+        assert unit_tier(tag, "tree", "mat") == (
+            None if tag == "lsqb" else 1 if tag in ("rmat", "wd", "h2o") else 2 if tag == "job" else 3)
