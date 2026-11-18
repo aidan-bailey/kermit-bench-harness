@@ -1,5 +1,6 @@
 """After planning a part: its estimate per phase, against DEADLINE, and warnings. It never
-holds the chain (an unattended hold would idle the host).
+waits for input (an unattended hold would idle the host); outside the pilot it refuses, exit 3,
+to start without a DEADLINE.
 
     python3 -I scripts/review.py plan-<part>.tsv
 
@@ -26,6 +27,8 @@ ap = argparse.ArgumentParser()
 ap.add_argument("plan", type=Path, help="plan-<part>.tsv, in the run dir")
 plan = RUN / ap.parse_args().plan.name
 part = plan.stem.removeprefix("plan-")
+if part not in PLAN_PARTS:
+    ap.error(f"{plan.name} is not a plan part: plan-<part>.tsv with part one of {', '.join(PLAN_PARTS)}")
 by_phase: dict[str, float] = {}
 n = 0
 for line in plan.read_text().splitlines():
@@ -45,13 +48,13 @@ if not dl.exists() and PILOT:
     print("DEADLINE written: 0 (pilot: none)")
 elif not dl.exists():
     print("REVIEW: no DEADLINE. Write the budget by hand (a unix time, or 0 for none), then relaunch.")
-    sys.exit(2)
+    sys.exit(3)
 deadline = int(dl.read_text()) or int(time.time() + 10 * 365 * 86400)
 left = (deadline - time.time()) / 60
 print(f"deadline {time.strftime('%Y-%m-%dT%H:%M:%S%z', time.localtime(deadline))}: {left / 60:.1f} h left")
 if total > left:
     warnings.append(f"est. {total / 60:.1f} h exceeds the {left / 60:.1f} h left: the guard will "
-                    "skip what does not fit (the last replicate first)")
+                    "skip this part's steps that do not fit, from the part's tail")
 sets = json.loads((RUN / "queries.json").read_text())
 for tag, t in sets.items():
     for o in OPTS:
@@ -63,10 +66,12 @@ for tag, t in sets.items():
             warnings.append(f"{tag} {o}: {excl} queries excluded")
     for cell in (INDEX, *ENGINES):
         own = {b: (v["index"] if cell == INDEX else v["engines"][cell]) for b, v in t["benches"].items()}
-        # "not run": a later tier's probes (the engines on tier-1 workloads before tier 2).
-        excl = sum(1 for i in own.values() for why in i["excluded"].values() if why != "not run")
+        # "not run": no probe row, usually a later tier's (the engines on tier-1 workloads
+        # before tier 2), but also a probe this tier lost; shown, not warned about.
+        nr = sum(1 for i in own.values() for why in i["excluded"].values() if why == "not run")
+        excl = sum(len(i["excluded"]) for i in own.values()) - nr
         print(f"{tag} {cell} cost-based: {sum(len(i['criterion']) for i in own.values())} criterion, "
-              f"{sum(len(i['side']) for i in own.values())} side, {excl} excluded")
+              f"{sum(len(i['side']) for i in own.values())} side, {excl} excluded, {nr} not run")
         if excl:
             warnings.append(f"{tag} {cell}: {excl} queries excluded (the shared cells ran them)")
         dropped_own = {b: i["dropped"] for b, i in own.items() if i["dropped"]}
