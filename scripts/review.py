@@ -1,33 +1,39 @@
-"""After planning: the plan's estimate per phase, against DEADLINE, and warnings. It never
+"""After planning a part: its estimate per phase, against DEADLINE, and warnings. It never
 holds the chain (an unattended hold would idle the host).
 
-The budget default is the 2026-10-24 sweep's, set from the plan estimate. When DEADLINE is
-absent, this writes now + SLACK x the estimate; gate waits and contention re-runs are not
-in the estimate. A DEADLINE written by hand beforehand (the user's budget) is kept.
+    python3 -I scripts/review.py plan-<part>.tsv
 
-    python3 -I scripts/review.py
+The tiers (the user, 2026-11-18): each plan part is reviewed as it is planned, so no review
+sees the whole sweep's estimate. The pilot writes DEADLINE 0 (no budget) when it is absent;
+the thesis sweep refuses to start without a DEADLINE written by hand (a unix time, or 0 for
+none), since a default computed from one part's estimate would cut every later tier. K-sweep
+steps make_plan.py left out (ksweep-dropped-<part>.tsv) are listed as warnings.
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 import sys
 import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from sweep import ENGINES, INDEX, OPTS, PILOT, RUN  # noqa: E402
+from sweep import ENGINES, INDEX, K_STEP_MAX_MIN, OPTS, PILOT, PLAN_PARTS, RUN  # noqa: E402
 
-SLACK = 1.3
 GATE_MIN = 4 / 60  # run_bench.sh's 3 s window + process start
+ap = argparse.ArgumentParser()
+ap.add_argument("plan", type=Path, help="plan-<part>.tsv, in the run dir")
+plan = RUN / ap.parse_args().plan.name
+part = plan.stem.removeprefix("plan-")
 by_phase: dict[str, float] = {}
 n = 0
-for line in (RUN / "plan.tsv").read_text().splitlines():
+for line in plan.read_text().splitlines():
     f = line.split("\t")
     by_phase[f[1]] = by_phase.get(f[1], 0.0) + float(f[10]) + GATE_MIN
     n += 1
 total = sum(by_phase.values())
-print(f"plan: {n} steps, est. {total / 60:.1f} h ("
+print(f"{plan.name} (tier {PLAN_PARTS.get(part, '?')}): {n} steps, est. {total / 60:.1f} h ("
       + ", ".join(f"{p} {m / 60:.1f} h" for p, m in by_phase.items()) + ")")
 
 warnings = []
@@ -38,8 +44,8 @@ if not dl.exists() and PILOT:
     dl.write_text("0\n")
     print("DEADLINE written: 0 (pilot: none)")
 elif not dl.exists():
-    dl.write_text(f"{int(time.time() + SLACK * total * 60)}\n")
-    print(f"DEADLINE written: {SLACK} x the estimate")
+    print("REVIEW: no DEADLINE. Write the budget by hand (a unix time, or 0 for none), then relaunch.")
+    sys.exit(2)
 deadline = int(dl.read_text()) or int(time.time() + 10 * 365 * 86400)
 left = (deadline - time.time()) / 60
 print(f"deadline {time.strftime('%Y-%m-%dT%H:%M:%S%z', time.localtime(deadline))}: {left / 60:.1f} h left")
@@ -57,7 +63,8 @@ for tag, t in sets.items():
             warnings.append(f"{tag} {o}: {excl} queries excluded")
     for cell in (INDEX, *ENGINES):
         own = {b: (v["index"] if cell == INDEX else v["engines"][cell]) for b, v in t["benches"].items()}
-        excl = sum(len(i["excluded"]) for i in own.values())
+        # "not run": a later tier's probes (the engines on tier-1 workloads before tier 2).
+        excl = sum(1 for i in own.values() for why in i["excluded"].values() if why != "not run")
         print(f"{tag} {cell} cost-based: {sum(len(i['criterion']) for i in own.values())} criterion, "
               f"{sum(len(i['side']) for i in own.values())} side, {excl} excluded")
         if excl:
@@ -71,5 +78,11 @@ for tag, t in sets.items():
     dropped = [k for k, v in t["arms"].items() if not v["keep"]]
     if dropped:
         warnings.append(f"{tag}: arms dropped {dropped}")
+kd = RUN / f"ksweep-dropped-{part}.tsv"
+if kd.exists():
+    for line in kd.read_text().splitlines():
+        b, q, c, k, est, rep = line.split("\t")
+        warnings.append(f"K-sweep step left out (est. {est} min > {K_STEP_MAX_MIN}): "
+                        f"{b} {q} {c} K={k} r{rep}")
 for w in warnings:
     print("REVIEW:", w)
