@@ -159,7 +159,8 @@ for p in PLAN_PARTS:
                    and lg.read_text().rstrip().splitlines()[-1].startswith("END rc=0"))
         out = RUN / f"logs/run_bench-{p}.out"
         skipped = sum(l.startswith("DEADLINE_SKIP") for l in out.read_text().splitlines()) if out.exists() else 0
-        print(f"tier {PLAN_PARTS[p]} ({p}): {done} of {len(ids)} steps done, {skipped} skipped by the deadline")
+        print(f"tier {PLAN_PARTS[p]} ({p}): {done} of {len(ids)} steps done, {skipped} skipped by the deadline, "
+              f"{len(ids) - done - skipped} failed, killed, timed out or not reached")
 off = {v: n for v, n in schemas.items() if v != SCHEMA}
 print(f"schema: {sum(schemas.values())} reports and probe rows, {sum(off.values())} not at "
       f"v{SCHEMA}" + (f" {off}: NOT from this sweep's binary, so not comparable with its numbers"
@@ -391,7 +392,8 @@ def ksweep_table():
     def fk(x):
         return "-" if x is None else f"{x:.3g}"
 
-    print(f"\n=== K sweep: end_to_end with K queries per build, cost-based ({len(sel['entries'])} queries)")
+    print(f"\n=== K sweep: end_to_end with K queries per build, cost-based ({len(sel['entries'])} selected; "
+          "A builds faster and B iterates faster in the prescreen)")
     print(f"  {'benchmark/query':34} {'A/B':15} {'K* pre':>7} {'K* phases':>9} {'K^':>7} {'K^/K*':>6}  B/A by K")
     for e in sel["entries"]:
         tag, q = e["tag"], f"{e['bench'].removeprefix('sw-')}/{e['query']}"
@@ -402,23 +404,33 @@ def ksweep_table():
             pts = [(k, m("end_to_end", tag, b, f"k{k}", q) / m("end_to_end", tag, a, f"k{k}", q))
                    for k in e["ks"] if m("end_to_end", tag, a, f"k{k}", q) and m("end_to_end", tag, b, f"k{k}", q)]
             kh = crossover(pts)
-            ratio = kh / kp if kh is not None and kp else None
+            # A and B come from the prescreen's single runs. The medians may disagree (K* from the
+            # phases is then not positive), and a ratio that rises through 1 is no H5 crossover:
+            # both are flagged, and neither gives a K^/K* ratio.
+            flipped = kp is not None and kp <= 0
+            rising = kh is not None and pts[0][1] < pts[-1][1]
+            ratio = kh / kp if kh is not None and kp and not flipped and not rising else None
+            note = ((" [roles flipped in the medians]" if flipped else "")
+                    + (" [the ratio rises through 1]" if rising else ""))
             link = f" (linked from {e['linked_from'].removeprefix('sw-')})" if e["linked_from"] else ""
             print(f"  {q:34} {a + '/' + b:15} {fk(p['k_star']):>7} {fk(kp):>9} {fk(kh):>7} {fk(ratio):>6}  "
-                  + " ".join(f"{k}:{r:.2f}" for k, r in pts) + link)
-    print("  one cell won both phases (build and iteration medians, default layouts):")
+                  + " ".join(f"{k}:{r:.2f}" for k, r in pts) + link + note)
+    print("  one cell won both phases (build and iteration medians, default layouts; of the queries where both cells have both):")
     for tag in tags:
         qs = sorted({k[5] for k in med if k[0] == "iteration" and k[1] == tag and k[3] == "cost-based" and k[4] == "default"})
-        n = collections.Counter()
+        n, of = collections.Counter(), collections.Counter()
         for q in qs:
             have = [c for c in CELL_ORDER if m("build", tag, c, "default", q) and m("iteration", tag, c, "default", q)]
             for a in have:
                 for b in have:
-                    if a != b and m("build", tag, a, "default", q) < m("build", tag, b, "default", q) \
+                    if a == b:
+                        continue
+                    of[(a, b)] += 1
+                    if m("build", tag, a, "default", q) < m("build", tag, b, "default", q) \
                             and m("iteration", tag, a, "default", q) < m("iteration", tag, b, "default", q):
                         n[(a, b)] += 1
         if n:
-            print(f"    {tag}: " + ", ".join(f"{a} over {b} on {c} of {len(qs)}" for (a, b), c in sorted(n.items())))
+            print(f"    {tag}: " + ", ".join(f"{a} over {b} on {c} of {of[(a, b)]}" for (a, b), c in sorted(n.items())))
 
 
 def cardinality_table():
