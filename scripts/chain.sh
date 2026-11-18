@@ -123,7 +123,9 @@ run_part() { # run_part <part>: plan, review and run plan-<part>.tsv (sweep.PLAN
 }
 
 threads() { # the thread curve on sw-h2o-1e8 (make_plan.py threads), after its scale probe;
-            # non-zero unless every step of it is done
+            # non-zero unless every step of it is done: 1 when it failed, 2 when the
+            # deadline cut it (cut is then set). A step of it that ended KILLED or TIMEOUT
+            # counts as done: once the curve is marked done it is not retried.
     local rc
     echo "THREADS $(date -Is)"
     soft "plan threads" logs/make_plan.err sh -c "$PY scripts/make_plan.py threads > plan-threads.tsv" || return 1
@@ -131,31 +133,47 @@ threads() { # the thread curve on sw-h2o-1e8 (make_plan.py threads), after its s
     if [ $rc -ne 0 ]; then
         echo "SCALE_FAILED run threads rc=$rc (logs/run_bench-threads.out) $(date -Is)"; return 1
     fi
-    if deadline_cut logs/run_bench-threads.out; then cut=1; return 1; fi
+    if deadline_cut logs/run_bench-threads.out; then cut=1; return 2; fi
     return 0
 }
 
 scale_stages() { # scale_stages <tier>: generate (skipped when the output exists), stage and
                  # probe each of the tier's scale-up candidates, if its estimate fits.
                  # A stage done in an earlier launch (logs/scale-done-<candidate>) is skipped
-                 # before its estimate is checked.
-    local line cand bench est list stages=()
+                 # before its estimate is checked. A stage that failed
+                 # (logs/scale-failed-<candidate>) is retried when it fits; when it does not,
+                 # it cuts nothing, as a step an earlier launch lost does not. One the
+                 # deadline skipped, or interrupted, has no marker and cuts.
+    local line cand bench est list done_mark failed_mark rc stages=()
     list=$($PY scripts/sweep.py scale-stages --tier "$1") || fail "sweep.py scale-stages --tier $1"
     [ -n "$list" ] && mapfile -t stages <<< "$list"
     for line in "${stages[@]}"; do
         IFS=$'\t' read -r cand bench est <<< "$line"
-        if [ -f "logs/scale-done-$cand" ]; then
+        done_mark="logs/scale-done-$cand" failed_mark="logs/scale-failed-$cand"
+        if [ -f "$done_mark" ]; then
             echo "SCALE_REUSED $cand: done in an earlier launch"; continue
         fi
         if ! fits "$est"; then
-            echo "DEADLINE_SKIP scale $cand est $est min $(date -Is)"; cut=1; continue
+            if [ -f "$failed_mark" ]; then  # an earlier launch's loss: retried only when there is time
+                echo "SCALE_NOT_RETRIED $cand: failed in an earlier launch; est $est min does not fit $(date -Is)"
+            else
+                echo "DEADLINE_SKIP scale $cand est $est min $(date -Is)"; cut=1
+            fi
+            continue
         fi
         echo "SCALE $cand $(date -Is)"
-        soft "gen $cand" logs/gen_scale.out scripts/gen_scale.sh "$cand" || continue
-        soft "stage $cand" logs/stage-scale.out $PY scripts/stage.py scale || continue
-        soft "probe $bench" logs/scale_probe.out scripts/scale_probe.sh "$bench" || continue
-        if [ "$cand" = h2o1e8 ]; then threads || continue; fi
-        touch "logs/scale-done-$cand"
+        soft "gen $cand" logs/gen_scale.out scripts/gen_scale.sh "$cand" || { touch "$failed_mark"; continue; }
+        soft "stage $cand" logs/stage-scale.out $PY scripts/stage.py scale || { touch "$failed_mark"; continue; }
+        if [ ! -f "cache/kermit/benchmarks/$bench-pre/benchmark.yml" ]; then  # scale_probe.sh would skip it, rc 0
+            echo "SCALE_FAILED stage $cand: $bench-pre was not staged $(date -Is)"; touch "$failed_mark"; continue
+        fi
+        soft "probe $bench" logs/scale_probe.out scripts/scale_probe.sh "$bench" || { touch "$failed_mark"; continue; }
+        if [ "$cand" = h2o1e8 ]; then
+            threads; rc=$?
+            [ $rc -eq 1 ] && touch "$failed_mark"
+            [ $rc -eq 0 ] || continue
+        fi
+        rm -f "$failed_mark"; touch "$done_mark"
     done
     return 0
 }
