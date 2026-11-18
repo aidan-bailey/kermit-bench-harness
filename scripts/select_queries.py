@@ -56,7 +56,7 @@ guard (the engine phase's `mat` units) is estimated for `materialize` alone, and
 index cell too, over the index cell's Criterion set.
 
 A wrong count or a failure anywhere is a correctness problem: exit 3, and the chain stops.
-Writes queries.json.
+Writes queries-t<N>.json and queries.json (and ksweep.json at tier 1); nothing when it exits 3 or 4.
 
     python3 -I select_queries.py --tier N
 """
@@ -146,7 +146,10 @@ def frozen_changes(old: dict, new: dict) -> list[str]:
     diffs = []
     for tag, t in old.items():
         for bench, b in t["benches"].items():
-            nb = new[tag]["benches"][bench]
+            nb = new.get(tag, {}).get("benches", {}).get(bench)
+            if nb is None:
+                diffs.append(f"{bench}: no longer a benchmark of {tag}")
+                continue
             if not any(s["criterion"] or s["side"] or s["excluded"] for s in b["by_opt"].values()):
                 continue
             if b["cells"] != nb["cells"]:
@@ -253,6 +256,21 @@ def main() -> int:
             if not v["keep"]:
                 print(f"  arm dropped {k}: est {v['est_step_min']} min, missing {v['missing']}")
         out[tag] = t
+    tot = {f"{tag}/{o}": [sum(len(b["by_opt"][o][k]) for b in v["benches"].values())
+                          for k in ("criterion", "side", "excluded")]
+           for tag, v in out.items() for o in OPTS}
+    tot |= {f"{tag}/{INDEX}": [sum(len(b["index"][k]) for b in v["benches"].values())
+                               for k in ("criterion", "side", "excluded")]
+            for tag, v in out.items()}
+    tot |= {f"{tag}/{e}": [sum(len(b["engines"][e][k]) for b in v["benches"].values())
+                           for k in ("criterion", "side", "excluded")]
+            for tag, v in out.items() for e in ENGINES}
+    print("totals (criterion, side, excluded):", tot)
+    if bad:
+        print("WRONG COUNTS OR FAILURES:")
+        for b in bad:
+            print("  ", b)
+        return 3
     if tier > 1:
         diffs = frozen_changes(json.loads((RUN / f"queries-t{tier - 1}.json").read_text()), out)
         if diffs:
@@ -270,21 +288,6 @@ def main() -> int:
         for e in ks["entries"]:
             print(f"  {e['bench']} {e['query']}: cells {e['cells']}, K {e['ks']}"
                   + (f" (linked from {e['linked_from']})" if e["linked_from"] else ""))
-    tot = {f"{tag}/{o}": [sum(len(b["by_opt"][o][k]) for b in v["benches"].values())
-                          for k in ("criterion", "side", "excluded")]
-           for tag, v in out.items() for o in OPTS}
-    tot |= {f"{tag}/{INDEX}": [sum(len(b["index"][k]) for b in v["benches"].values())
-                               for k in ("criterion", "side", "excluded")]
-            for tag, v in out.items()}
-    tot |= {f"{tag}/{e}": [sum(len(b["engines"][e][k]) for b in v["benches"].values())
-                           for k in ("criterion", "side", "excluded")]
-            for tag, v in out.items() for e in ENGINES}
-    print("totals (criterion, side, excluded):", tot)
-    if bad:
-        print("WRONG COUNTS OR FAILURES:")
-        for b in bad:
-            print("  ", b)
-        return 3
     return 0
 
 

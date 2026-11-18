@@ -124,3 +124,15 @@ def test_a_link_where_the_picks_pair_did_not_run_is_skipped():
     s20 = {**bench(["triangle"]), "cells": ["tree", "column"]}  # hash dropped at s20
     got = select(rec, sets_with({"sw-rmat-uniform-s12": bench(["triangle"]), "sw-rmat-uniform-s20": s20}), 3)
     assert [e["bench"] for e in got["entries"]] == ["sw-rmat-uniform-s12"]
+
+
+def test_a_link_leaves_out_a_cell_without_a_time():
+    rec = {}
+    for c, b, i in (("tree", 1.0, 1.0), ("column", 1.0, 1.0), ("hash", 2.0, 0.5)):
+        rec[("sw-rmat-uniform-s12", c, "cost-based", "default", "triangle")] = {"build_s": b, "count_s": i}
+    for c, b, i in (("tree", 4.0, 4.0), ("column", 4.0, None), ("hash", 5.0, 3.0)):
+        rec[("sw-rmat-uniform-s16", c, "cost-based", "default", "triangle")] = {"build_s": b, "count_s": i}
+    sets = sets_with({b: bench(["triangle"]) for b in ("sw-rmat-uniform-s12", "sw-rmat-uniform-s16")})
+    link = next(e for e in select(rec, sets, 3)["entries"] if e["bench"] == "sw-rmat-uniform-s16")
+    assert link["cells"] == ["tree", "hash"]
+    assert [(p["a"], p["b"]) for p in link["pairs"]] == [("tree", "hash")]
