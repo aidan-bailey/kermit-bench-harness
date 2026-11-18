@@ -374,3 +374,40 @@ and prescreen (570 rows), with the new scripts restricted to the same stand-in w
   query per R-MAT benchmark: calibration, not results. Exact space is the exception: on
   R-MAT and SNAP the paper unit's indexes are about 1.8× the default's (the tuple-count
   sizing), on JOB 1 about 0.6×.
+
+### Validation of the tiers (dev host, 2026-11-18)
+
+In a scratch copy (`../pilot-validate-tiers-2026-11-18/`, marker `VALIDATION`), the binary
+of 6359b05a built there, stand-ins per tier (R-MAT uniform and Graph500 s12, JOB 1, H2O 1e7;
+LUBM, SNAP Amazon; Oxford uniform s1, LSQB SF 0.1), H2O 1e7 and SNAP Amazon as the scale
+candidates, probe watchdog 120 s, the quiet gate off (`BUSY_MAX=64`).
+- Dry runs before it (Tasks 7-9 of kermit's plan; the final review rebuilt the old plan
+  without trims): on the 2026-11-18 validation copy's prescreen rows, every step of the old
+  plan is in exactly one tier's part, by content, with and without `PILOT`; nothing else was
+  added but K-sweep steps (`compare_plans.py`).
+- The build (job 8469, 2.5 min) ended `BUILD_EXIT=0`; its first attempt (job 8464) exited 1
+  after 2 s with an empty log, and an unchanged retry succeeded, so the cause is unknown.
+  Tier 1's prescreen and selection (job 8482, 36 min) wrote `queries-t1.json` and a K sweep of
+  two natural entries (H2O q5, JOB 1 1c); no entry had to be forced.
+- The chain (job 8545, 4 h 45 min, exit 0, no `FAILED`) ran `PRESCREEN_REUSED tier 1`,
+  `TIER_DONE 1 cut=0`, `PRESCREEN tier 2`, `SCALE h2o1e8`, `THREADS`, `TIER_DONE 2 cut=0`,
+  `PRESCREEN tier 3`, `SCALE snapyt`, `TIER_DONE 3 cut=0` and `CHAIN_EXIT=0`: 102 steps in
+  `plan-t1.tsv`, 41 in `plan-t2.tsv`, 0 in `plan-t2r3.tsv` (replicate 1 only) and 53 in
+  `plan-t3.tsv`, plus 9 thread-curve steps, 205 step logs, every one ending `END rc=0`. Its
+  first launch (job 8526) was cancelled after step 1, because the gate's contention test
+  (`CONTENDED_MAX`, a 2.5-core mark over the last 120 s, which `BUSY_MAX` does not turn off)
+  held step 2 for 15 min on a host busy with other sessions' builds. The chain was relaunched
+  with `CONTENDED_MAX=1000` (the one environment change; no script was edited) and resumed
+  from step 2, so no step was contended or skipped.
+- `analyse.py` printed the four tier lines (each all done, none skipped or failed), the
+  K-sweep table (K* from the prescreen: H2O q5 index/hash 5.74, JOB 1 1c index/tree 80.5,
+  index/column 34.8, index/hash 156) and the LSQB headings; a K step's report carried
+  `queries_per_build` equal to its K; `check_scale.py` found 0 disagreements against DuckDB.
+- On a second copy: a `HOLD-t2` expired after `HOLD_TIER_MAX_S=60` and every prescreen was
+  reused, every step skipped as done and both scale stages `SCALE_REUSED`; with one tier-1
+  step un-finished and a 30 s budget, `DEADLINE_SKIP` named it, then `TIER_DONE 1 cut=1`,
+  `TIER_CUT 2: an earlier tier was cut by the deadline` and `CHAIN_EXIT=0` followed, and no
+  tier-2 step ran; without `PILOT` and `DEADLINE` the chain exited 1 with `FAILED no
+  DEADLINE` before anything ran. 154 of the harness's tests passed.
+- Not exercised: WatDiv under `cardinality` (WatDiv is not a stand-in; its probes differ from
+  the others only by the output file), numactl, `systemd-run`, the real scales.
