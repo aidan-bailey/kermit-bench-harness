@@ -68,5 +68,6 @@ def test_select_picks_a_crossing_query_and_links_its_other_rmat_scales():
     assert pick["linked_from"] is None
     link = by[("sw-rmat-uniform-s16", "triangle")]  # crosses at K* = 1 there: out of range
     assert link["linked_from"] == "sw-rmat-uniform-s12" and link["ks"] == pick["ks"]
+    assert "sw-rmat-uniform-s16|triangle" not in got["rejected"]
     assert ("sw-rmat-mild-s12", "triangle") not in by  # another skew, and no crossing pair
     assert got["rejected"]["sw-rmat-mild-s12|triangle"] == "no crossing pair"

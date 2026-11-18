@@ -69,7 +69,8 @@ def select(rec: dict, sets: dict, cap: int) -> dict:
     sets. Per tier-1 workload: the cost-based Criterion-set queries with a crossing pair whose
     K* is in (1, K_STAR_MAX], at most `cap` of them spread over their smallest K*; on R-MAT,
     also every other scale of a pick's skew where its query is in the Criterion set (linked:
-    the pick's cells and K values, so the crossover is measured against scale too)."""
+    the pick's cells and K values, so the crossover is measured against scale too; a linked
+    query leaves `rejected`)."""
     entries, rejected = [], {}
 
     def phases(bench, q, cells):
@@ -116,6 +117,7 @@ def select(rec: dict, sets: dict, cap: int) -> dict:
                 entries.append({"tag": tag, "bench": bench, "query": q, "pairs": pairs,
                                 "cells": cells, "ks": pick["ks"], "linked_from": pick["bench"]})
                 chosen.add((bench, q))
+                rejected.pop(f"{bench}|{q}", None)  # linked: swept after all
     return {"entries": entries, "rejected": rejected}
 
 
