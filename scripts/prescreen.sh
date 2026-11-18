@@ -76,8 +76,11 @@ benches() { $PY -c "import sys; sys.path.insert(0, 'scripts'); from sweep import
 TIER=${1:?usage: scripts/prescreen.sh <tier>}
 mkdir -p logs/prescreen
 echo "START prescreen tier $TIER $(date -Is) binary $(sha256sum "$K" | cut -c1-16)"
-# Read into an array first, so no probe can read the list from its stdin.
-mapfile -t PROBES < <($PY scripts/sweep.py probes --tier "$TIER")
+# Read into an array first, so no probe can read the list from its stdin. A failure of the
+# list must stop the prescreen: an empty one would let the chain select from nothing.
+list=$($PY scripts/sweep.py probes --tier "$TIER") || { echo "FAILED sweep.py probes --tier $TIER"; exit 1; }
+PROBES=()
+[ -n "$list" ] && mapfile -t PROBES <<< "$list"
 echo "PROBES ${#PROBES[@]}"
 for line in "${PROBES[@]}"; do
     IFS=$'\t' read -r b c o arm flags out <<< "$line"
