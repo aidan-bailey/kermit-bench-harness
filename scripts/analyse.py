@@ -30,6 +30,11 @@ timed steps; run it niced.
 - R-MAT (`rmat`, the user, 2026-11-12: the scale and skew workload that supersedes Oxford)
   pools too, and gets the same view over its grid: per cell, each query's median by scale
   per skew, and ColumnTrie / TreeTrie per skew. Its large points are side-set single runs.
+- the tiers (2026-11-18): steps planned, done and skipped by the deadline per plan part; the
+  K sweep (ksweep.json: per pair, K* from the prescreen and from the phases, the measured
+  crossover and their ratio, and the pairs where one cell won both phases); WatDiv under
+  cardinality against cost-based (prescreen/cardinality.jsonl, single runs); LSQB as a
+  workload (`--tag lsqb`).
 - Integrity checks, which reports from v6 on make free:
   - every report and verified probe row at `sweep.SCHEMA` (v8). Every step runs one binary,
     so a row at another version came from another binary: a v7 row is metric-compatible
@@ -56,17 +61,20 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from sweep import (CELLS, ENGINES, INDEX, OPTS, PAPER, PAPER_ABLATION, PILOT, RUN, SAMPLES,  # noqa: E402
-                   SCHEMA, base_bench, tag_of)
+from sweep import (CELLS, ENGINES, INDEX, OPTS, PAPER, PAPER_ABLATION, PILOT, PLAN_PARTS, RUN,  # noqa: E402
+                   SAMPLES, SCHEMA, WORKLOAD_TIER, base_bench, is_k_arm, tag_of)
 
 ap = argparse.ArgumentParser()
-ap.add_argument("--tag", default="wd,lubm,h2o,snap,job,ox,rmat")
+ap.add_argument("--tag", default="wd,lubm,h2o,snap,job,ox,rmat,lsqb")
 tags = ap.parse_args().tag.split(",")
 if PILOT:  # the user, 2026-11-10: pilot numbers are preliminary, and say so wherever they go
     print(f"PILOT, PRELIMINARY: {RUN.name}, one replicate, Criterion {SAMPLES} samples, at most "
           "three queries per set; probe rows are verified single runs. Not the thesis sweep.\n")
 
-plan = {f[0]: f for f in (l.rstrip("\n").split("\t") for l in (RUN / "plan.tsv").open())}
+# The tiers' plan parts (sweep.PLAN_PARTS); a run from before them has plan.tsv.
+plan_files = [RUN / f"plan-{p}.tsv" for p in PLAN_PARTS if (RUN / f"plan-{p}.tsv").exists()]
+plan = {f[0]: f for pf in (plan_files or [RUN / "plan.tsv"])
+        for f in (l.rstrip("\n").split("\t") for l in pf.open())}
 crit = {}  # (group_id, function_id) -> Criterion median (ns)
 for bj in (RUN / "criterion").glob("*/*/new/benchmark.json"):
     b = json.loads(bj.read_text())
@@ -143,6 +151,15 @@ def listed(items, limit=10):
 
 
 print(f"{steps_ok} finished steps")
+for p in PLAN_PARTS:
+    pf = RUN / f"plan-{p}.tsv"
+    if pf.exists():
+        ids = [l.split("\t", 1)[0] for l in pf.read_text().splitlines() if l]
+        done = sum(1 for i in ids if (lg := RUN / "logs/steps" / f"{i}.log").exists()
+                   and lg.read_text().rstrip().splitlines()[-1].startswith("END rc=0"))
+        out = RUN / f"logs/run_bench-{p}.out"
+        skipped = sum(l.startswith("DEADLINE_SKIP") for l in out.read_text().splitlines()) if out.exists() else 0
+        print(f"tier {PLAN_PARTS[p]} ({p}): {done} of {len(ids)} steps done, {skipped} skipped by the deadline")
 off = {v: n for v, n in schemas.items() if v != SCHEMA}
 print(f"schema: {sum(schemas.values())} reports and probe rows, {sum(off.values())} not at "
       f"v{SCHEMA}" + (f" {off}: NOT from this sweep's binary, so not comparable with its numbers"
@@ -167,7 +184,7 @@ for tag in tags:
         opts = [o for o in OPTS if shared(metric, tag, [(c, o, "default") for c in CELLS])]
         if not opts:
             continue
-        print(f"\n=== {tag}: {metric}, default layouts")
+        print(f"\n=== {tag} (tier {WORKLOAD_TIER[tag]}): {metric}, default layouts")
         for opt in opts:
             qs = shared(metric, tag, [(c, opt, "default") for c in CELLS])
             row = []
@@ -210,7 +227,7 @@ for tag in tags:
     # (sweep.E2E_GUARDS), against the engine phase's `e2e` unit on their cell: the default
     # Layouts, the same metric, cost-based, once.
     e2e_arms = sorted({(k[2], k[4]) for k in med if k[0] == "end_to_end" and k[1] == tag
-                       and k[3] == "cost-based" and k[4] not in ("default", "e2e")})
+                       and k[3] == "cost-based" and k[4] not in ("default", "e2e") and not is_k_arm(k[4])})
     if e2e_arms:
         print(f"\n=== {tag}: end_to_end, arms (cost-based; arm / the `e2e` unit, geomean over shared queries)")
     for cell, arm in e2e_arms:
@@ -240,7 +257,7 @@ for tag in tags:
         print("\n".join(lines))
     if (RUN / "queries.json").exists() and tag in (sets := json.loads((RUN / "queries.json").read_text())):
         ex = [(b.removeprefix("sw-"), q, why) for b, v in sets[tag]["benches"].items()
-              for q, why in v["index"]["excluded"].items()]
+              for q, why in v["index"]["excluded"].items() if why != "not run"]
         if ex:
             print(f"  {INDEX} excluded, cost-based ({len(ex)} q; the shared cells ran them):" + listed(ex))
     # The external engines (the engine phase: cost-based, once), on like-for-like pairs only:
@@ -272,7 +289,7 @@ for tag in tags:
     if (RUN / "queries.json").exists() and tag in sets:
         for eng in ENGINES:
             ex = [(b.removeprefix("sw-"), q, why) for b, v in sets[tag]["benches"].items()
-                  for q, why in v["engines"][eng]["excluded"].items()]
+                  for q, why in v["engines"][eng]["excluded"].items() if why != "not run"]
             if ex:
                 print(f"  {eng} excluded, cost-based ({len(ex)} q; the shared cells ran them):" + listed(ex))
 
@@ -358,6 +375,84 @@ def rmat_tables():
 
 if "rmat" in tags:
     rmat_tables()
+
+def ksweep_table():
+    """H5's queries-per-build clause (the K sweep, spec section 3): per swept query and pair
+    (A builds faster, B iterates faster), K* from the prescreen's single runs, K* from the
+    phases (the default units' build and iteration medians), the measured crossover K^ (where
+    B's end_to_end / A's crosses 1) and K^ / K*(phases); then, per workload, the pairs where
+    one cell won both phases on the Criterion queries (no crossover at any K)."""
+    from ksweep import CELL_ORDER, crossover, k_star
+    sel = json.loads((RUN / "ksweep.json").read_text())
+
+    def m(metric, tag, cell, arm, q):
+        return med.get((metric, tag, cell, "cost-based", arm, q))
+
+    def fk(x):
+        return "-" if x is None else f"{x:.3g}"
+
+    print(f"\n=== K sweep: end_to_end with K queries per build, cost-based ({len(sel['entries'])} queries)")
+    print(f"  {'benchmark/query':34} {'A/B':15} {'K* pre':>7} {'K* phases':>9} {'K^':>7} {'K^/K*':>6}  B/A by K")
+    for e in sel["entries"]:
+        tag, q = e["tag"], f"{e['bench'].removeprefix('sw-')}/{e['query']}"
+        for p in e["pairs"]:
+            a, b = p["a"], p["b"]
+            ph = [m(x, tag, c, "default", q) for c in (a, b) for x in ("build", "iteration")]
+            kp = k_star(*ph) if None not in ph else None
+            pts = [(k, m("end_to_end", tag, b, f"k{k}", q) / m("end_to_end", tag, a, f"k{k}", q))
+                   for k in e["ks"] if m("end_to_end", tag, a, f"k{k}", q) and m("end_to_end", tag, b, f"k{k}", q)]
+            kh = crossover(pts)
+            ratio = kh / kp if kh is not None and kp else None
+            link = f" (linked from {e['linked_from'].removeprefix('sw-')})" if e["linked_from"] else ""
+            print(f"  {q:34} {a + '/' + b:15} {fk(p['k_star']):>7} {fk(kp):>9} {fk(kh):>7} {fk(ratio):>6}  "
+                  + " ".join(f"{k}:{r:.2f}" for k, r in pts) + link)
+    print("  one cell won both phases (build and iteration medians, default layouts):")
+    for tag in tags:
+        qs = sorted({k[5] for k in med if k[0] == "iteration" and k[1] == tag and k[3] == "cost-based" and k[4] == "default"})
+        n = collections.Counter()
+        for q in qs:
+            have = [c for c in CELL_ORDER if m("build", tag, c, "default", q) and m("iteration", tag, c, "default", q)]
+            for a in have:
+                for b in have:
+                    if a != b and m("build", tag, a, "default", q) < m("build", tag, b, "default", q) \
+                            and m("iteration", tag, a, "default", q) < m("iteration", tag, b, "default", q):
+                        n[(a, b)] += 1
+        if n:
+            print(f"    {tag}: " + ", ".join(f"{a} over {b} on {c} of {len(qs)}" for (a, b), c in sorted(n.items())))
+
+
+def cardinality_table():
+    """WatDiv under cardinality against cost-based (tier 2, spec section 1): `bench probe`
+    single runs of the shared cells, the same binary, over the queries every cell verified
+    under both. The structure ratios under each optimiser are the threat to validity of
+    running one optimiser."""
+    counts = collections.defaultdict(dict)  # (optimiser, cell) -> query -> count_s
+    for f, opt in ((RUN / "prescreen/probe.jsonl", "cost-based"), (RUN / "prescreen/cardinality.jsonl", "cardinality")):
+        if f.exists():
+            for l in f.read_text().splitlines():
+                r = json.loads(l)
+                if ((r["label"], r["bench"], r["optimiser"], r["arm"]) == ("pre", "sw-wd-pre", opt, "default")
+                        and r["status"] == "verified" and r["query"] != "calib" and r["cell"] in CELLS
+                        and r["count_s"]):
+                    counts[(opt, r["cell"])][r["query"]] = r["count_s"]
+    if len(counts) != 2 * len(CELLS):
+        return
+    qs = sorted(set.intersection(*(set(v) for v in counts.values())))
+    if not qs:
+        return
+    print(f"\n=== wd: cardinality against cost-based, count time, single runs ({len(qs)} q; NOT Criterion)")
+    for c in CELLS:
+        r = [counts[("cardinality", c)][q] / counts[("cost-based", c)][q] for q in qs]
+        print(f"    {c:7} cardinality / cost-based {gm(r):6.2f}x  ({sum(x < 0.5 for x in r)} q over 2x faster under cardinality)")
+    for opt in ("cost-based", "cardinality"):
+        print(f"    {opt:12} " + ", ".join(
+            f"{c}/tree {gm([counts[(opt, c)][q] / counts[(opt, 'tree')][q] for q in qs]):.2f}" for c in CELLS if c != "tree"))
+
+
+if (RUN / "ksweep.json").exists():
+    ksweep_table()
+if "wd" in tags:
+    cardinality_table()
 
 side = RUN / "side/probe.jsonl"
 if side.exists():
