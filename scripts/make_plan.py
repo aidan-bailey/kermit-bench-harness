@@ -19,7 +19,8 @@ the part (`t1_0001-…`): run_bench.sh names a step's Criterion group `s<id up t
 dash>`, which must stay unique across the parts. The K sweep's steps (ksweep.json, phase
 `k-r<n>`) are one `end-to-end` step per (benchmark, query, cell, K), arm `k<K>`, flags
 `--queries-per-build K`; one estimated over sweep.K_STEP_MAX_MIN is left out and listed in
-ksweep-dropped-<part>.tsv, which review.py reports.
+ksweep-dropped-<part>.tsv (benchmark, query, cell, K, estimate, replicate), which review.py
+reports.
 
     python3 -I scripts/make_plan.py --part t1 > plan-t1.tsv
 
@@ -221,9 +222,13 @@ def main() -> int:
     if a.part is None:
         ap.error("--part is required (sweep.PLAN_PARTS)")
     want = PLAN_PARTS[a.part]
+    # Tier 2's two parts split it by replicate: `t2` holds replicates 1-2, `t2r3` replicate 3.
+    reps = {"t2": {1, 2}, "t2r3": {3}}.get(a.part)
     sets = json.loads((RUN / "queries.json").read_text())
-    kfile = RUN / "ksweep.json"
-    ksweep = json.loads(kfile.read_text()) if kfile.exists() else {"entries": []}
+    kfile = RUN / "ksweep.json"  # select_queries.py --tier 1 always writes it
+    if not kfile.exists():
+        sys.exit(f"make_plan: {kfile} is missing: run select_queries.py --tier 1 first")
+    ksweep = json.loads(kfile.read_text())
     dropped = []  # K-sweep steps over K_STEP_MAX_MIN: ksweep-dropped-<part>.tsv
     rec = {}
     for l in (RUN / "prescreen/probe.jsonl").read_text().splitlines():
@@ -247,7 +252,8 @@ def main() -> int:
         # no calib; take the benchmark's slowest calib on any cell or optimiser instead.
         c = rec.get((base, cell, opt, "default", CALIB))
         calib = c["interval_s"] if c else max(
-            (r["interval_s"] for k, r in rec.items() if k[0] == base and k[4] == CALIB), default=10.0)
+            (row["interval_s"] for key, row in rec.items() if key[0] == base and key[4] == CALIB),
+            default=10.0)
         guard = guard_of(arm, cell)
         s = calib
         for q in qs:
@@ -270,12 +276,12 @@ def main() -> int:
     def add(phase, tag, base, cell, opt, metrics, rep, arm, flags, query="-", k=1):
         # This part's tier only: another tier's units may lack the probe rows their estimates
         # read, since that tier's prescreen may not have run yet.
-        if unit_tier(tag, cell, arm, rep) != want:
+        if unit_tier(tag, cell, arm, rep) != want or (reps is not None and rep not in reps):
             return
         bench = base if base == "triangle" else opt_bench(base, opt, side=metrics == "side", cell=cell)
         est = est_min(tag, base, cell, opt, arm, metrics, query, k)
         if is_k_arm(arm) and est > K_STEP_MAX_MIN:
-            dropped.append((base, query, cell, k, est))
+            dropped.append((base, query, cell, k, est, rep))
             return
         rows.append((phase, tag, bench, base, query, cell, opt, metrics, rep, arm, flags, est))
 
@@ -373,12 +379,10 @@ def main() -> int:
     for r in ():  # LUBM's extra replicates 4-5, dropped 2026-11-10 (REPS)
         replicate(r, "extra", ["lubm"])
 
-    # Tier 2 runs in two parts (sweep.PLAN_PARTS): `t2` is replicate 2, then the once-only
-    # units (replicate 1's); `t2r3` is replicate 3, which the deadline cuts first.
+    # Tier 2 runs in two parts (sweep.PLAN_PARTS, split in add()): `t2` is replicate 2, then
+    # the once-only units (replicate 1's); `t2r3` is replicate 3, which the deadline cuts first.
     if a.part == "t2":
-        rows = sorted((row for row in rows if row[8] != 3), key=lambda row: row[8] != 2)
-    elif a.part == "t2r3":
-        rows = [row for row in rows if row[8] == 3]
+        rows.sort(key=lambda row: row[8] != 2)  # stable: replicate 2, then replicate 1
     (RUN / f"ksweep-dropped-{a.part}.tsv").write_text(
         "".join("\t".join(map(str, d)) + "\n" for d in dropped))
     for i, row in enumerate(rows, 1):
