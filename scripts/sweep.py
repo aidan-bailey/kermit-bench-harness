@@ -479,6 +479,17 @@ def prescreen_minutes(tier: int, pilot: Path = PILOT_PRESCREEN) -> float:
     return round(s / 60, 1)
 
 
+# The K sweep (spec section 3; ksweep.py): a pair of cells crosses when one builds and the
+# other iterates faster, each by at least K_NOISE of the larger time (the prescreen's single
+# runs); it is kept when its predicted crossover K* lies in (1, K_STAR_MAX], at most K_QUERIES
+# queries per tier-1 workload (1 in the pilot). A step estimated over K_STEP_MAX_MIN is
+# dropped, as select_queries.py drops an arm over its ARM_MAX_MIN.
+K_NOISE = 0.20
+K_STAR_MAX = 256
+K_QUERIES = 1 if PILOT else 3
+K_STEP_MAX_MIN = 40
+
+
 if __name__ == "__main__":
     import argparse
 
