@@ -30,6 +30,7 @@ from __future__ import annotations
 import collections
 import json
 import os
+import sys
 from pathlib import Path
 from typing import NamedTuple
 
@@ -451,22 +452,28 @@ def probes(tier: int) -> list[Probe]:
 def prescreen_minutes(tier: int, pilot: Path = PILOT_PRESCREEN) -> float:
     """Tier `tier`'s prescreen in minutes, from the pilot's rows for the same probes: each
     query's describe interval, the watchdog for one that timed out or was killed, and
-    PROBE_START_S per probe. 0.0 when there are no pilot rows (the pilot itself)."""
+    PROBE_START_S per probe. 0.0 when there are no pilot rows (the pilot itself); probes
+    without rows count PROBE_START_S each and are reported on stderr."""
     rows = collections.defaultdict(list)
     for f in sorted(pilot.glob("*.jsonl")) if pilot.is_dir() else []:
         for line in f.read_text().splitlines():
             r = json.loads(line)
-            if r.get("label") == "pre":
+            if r.get("label") == "pre" and r["query"] != CALIB:
                 rows[(r["bench"], r["cell"], r["optimiser"], r["arm"])].append(r)
     if not rows:
         return 0.0
-    s = 0.0
+    s, unmatched = 0.0, 0
     for p in probes(tier):
         watchdog = RMAT_TIMEOUT_S if p.bench.startswith("sw-rmat-") else QUERY_TIMEOUT_S
+        got = rows.get((p.bench, p.cell, p.opt, p.arm), [])
+        unmatched += not got
         s += PROBE_START_S + sum(
             r["interval_s"] if r.get("interval_s") is not None
             else watchdog if r["status"] in ("timeout", "killed") else 0.0
-            for r in rows[(p.bench, p.cell, p.opt, p.arm)])
+            for r in got)
+    if unmatched:
+        print(f"prescreen-minutes: {unmatched} of tier {tier}'s probes have no pilot rows "
+              f"(counted at {PROBE_START_S:.0f} s each)", file=sys.stderr)
     return round(s / 60, 1)
 
 

@@ -6,8 +6,9 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from sweep import (CELLS, OPTS, PAPER, PAPER_ABLATION, PROBE_START_S, QUERY_TIMEOUT_S, TIERS,  # noqa: E402
-                   WORKLOADS, prescreen_minutes, probes)
+from sweep import (CELLS, OPTS, PAPER, PAPER_ABLATION, PROBE_START_S, QUERY_TIMEOUT_S, SCALE,  # noqa: E402
+                   SCALE_EST_MIN, SCALE_STAGES, TIERS, WORKLOADS, prescreen_minutes, probes,
+                   tag_of, unit_tier)
 
 OLD_TAGS = ["wd", "lubm", "ox", "rmat", "h2o", "snap", "job"]
 RT = "--ds-config root-capacity=tuples"
@@ -83,12 +84,37 @@ def test_cardinality_probes_go_to_their_own_file():
     assert {p.out for t in TIERS for p in probes(t) if p.opt != "cardinality"} == {"prescreen/probe.jsonl"}
 
 
-def test_prescreen_minutes(tmp_path):
+def test_prescreen_minutes(tmp_path, capsys):
     assert prescreen_minutes(3, tmp_path) == 0.0  # no pilot rows: no estimate
     rows = [{"label": "pre", "bench": "sw-wd-pre", "cell": "tree", "optimiser": "cost-based",
              "arm": "seek-linear", "query": "q1", "status": "verified", "interval_s": 30.0},
             {"label": "pre", "bench": "sw-wd-pre", "cell": "tree", "optimiser": "cost-based",
-             "arm": "seek-linear", "query": "q2", "status": "timeout"}]
+             "arm": "seek-linear", "query": "q2", "status": "timeout"},
+            {"label": "pre", "bench": "sw-wd-pre", "cell": "tree", "optimiser": "cost-based",
+             "arm": "seek-linear", "query": "calib", "status": "verified", "interval_s": 99.0}]
     (tmp_path / "probe.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
     n = len(probes(3))
     assert prescreen_minutes(3, tmp_path) == round((n * PROBE_START_S + 30.0 + QUERY_TIMEOUT_S) / 60, 1)
+    assert "have no pilot rows" in capsys.readouterr().err
+
+
+def test_each_guard_lands_in_its_arms_tier():
+    """A guard probe's tier is the tier of the make_plan.py arm it guards (make_plan.GUARD):
+    a wrong unit arm in `probes` keeps the tiers disjoint, so only this catches it."""
+    import make_plan
+    arms = {k if isinstance(k, str) else k[0] for k in make_plan.GUARD}
+    for t in TIERS:
+        for p in probes(t):
+            if p.opt == "cardinality":
+                continue
+            if p.arm == "default":
+                arm = "default"
+            else:
+                (arm,) = [a for a in arms if make_plan.guard_of(a, p.cell) == p.arm]
+            assert unit_tier(tag_of(p.bench), p.cell, arm) == t, (p, arm)
+
+
+def test_scale_stages_name_the_scale_candidates():
+    stages = [(c, b) for t in SCALE_STAGES for c, b in SCALE_STAGES[t]]
+    assert sorted(c for c, _ in stages) == sorted(SCALE) == sorted(SCALE_EST_MIN)
+    assert all(b == SCALE[c][0][0] for c, b in stages)
