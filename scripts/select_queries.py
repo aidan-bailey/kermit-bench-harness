@@ -19,6 +19,15 @@ fixed before the prescreen runs:
   only under cardinality (JOB 8c, 8d, 16b, ...) stays in cost-based's set, and
   cardinality's timeout is a finding. Cross-optimiser comparisons use the shared subset.
 
+The tiers (the user, 2026-11-18): `select_queries.py --tier N` runs after tier N's
+prescreen. It recomputes every set from every probe row so far, which is deterministic, so a
+lower tier's sets come out as they were; it checks that (`frozen_changes`) and exits 4 without
+writing if any set a lower tier has timed would move. It writes queries-t<N>.json and
+queries.json (the latest tier's, which stage.py, make_plan.py and review.py read), and at
+tier 1 the K sweep's selection, ksweep.json (ksweep.py). Rows of an optimiser outside
+sweep.OPTS (WatDiv under cardinality, tier 2) live in prescreen/cardinality.jsonl and are
+ignored here.
+
 The index cell (sweep.INDEX, the binary hash join; the user, 2026-11-03) is cost-based only
 and has its own sets (`index`), drawn from the shared cost-based sets, which it never
 changes:
@@ -49,19 +58,21 @@ index cell too, over the index cell's Criterion set.
 A wrong count or a failure anywhere is a correctness problem: exit 3, and the chain stops.
 Writes queries.json.
 
-    python3 -I select_queries.py
+    python3 -I select_queries.py --tier N
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 import sys
 from collections import defaultdict
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from sweep import (CALIB, CELLS, CRIT_MAX_S, E2E_GUARDS, ENGINES, INDEX, LAZY_GUARDS, OPTS,  # noqa: E402
-                   PILOT, RUN, WORKLOADS, query_seconds)
+from ksweep import select as ksweep_select  # noqa: E402
+from sweep import (CALIB, CELLS, CRIT_MAX_S, E2E_GUARDS, ENGINES, INDEX, K_QUERIES,  # noqa: E402
+                   LAZY_GUARDS, OPTS, PILOT, RUN, TIERS, WORKLOADS, query_seconds)
 
 ARM_MAX_MIN = 40
 # The pilot (sweep.PILOT) trims every shared set before anything is drawn from it: at most
@@ -87,7 +98,7 @@ def load():
     rec = {}
     for l in (RUN / "prescreen/probe.jsonl").read_text().splitlines():
         r = json.loads(l)
-        if r["label"] == "pre":
+        if r["label"] == "pre" and r["optimiser"] in OPTS:
             rec[(r["bench"].removesuffix("-pre"), r["cell"], r["optimiser"], r["arm"], r["query"])] = r
     return rec
 
@@ -127,7 +138,37 @@ def own_sets(rec, bench, shared, bad, cell):
     return {"criterion": crit, "side": side, "excluded": excl, "dropped": None}
 
 
+def frozen_changes(old: dict, new: dict) -> list[str]:
+    """What `new` would change of what `old`, a lower tier's selection, fixed: a reached
+    benchmark's cells, its non-empty Criterion and side sets (shared, the index cell's, the
+    engines'), and every arm decision. A lower tier has timed them. A benchmark no lower-tier
+    probe reached (all of its sets and exclusions empty) is not fixed yet."""
+    diffs = []
+    for tag, t in old.items():
+        for bench, b in t["benches"].items():
+            nb = new[tag]["benches"][bench]
+            if not any(s["criterion"] or s["side"] or s["excluded"] for s in b["by_opt"].values()):
+                continue
+            if b["cells"] != nb["cells"]:
+                diffs.append(f"{bench}: cells {b['cells']} -> {nb['cells']}")
+            pairs = [(o, b["by_opt"][o], nb["by_opt"][o]) for o in b["by_opt"]]
+            pairs += [(INDEX, b["index"], nb["index"])]
+            pairs += [(e, b["engines"][e], nb["engines"][e]) for e in b["engines"]]
+            for what, s, ns in pairs:
+                for k in ("criterion", "side"):
+                    if s[k] and s[k] != ns[k]:
+                        diffs.append(f"{bench} {what} {k}: {s[k]} -> {ns[k]}")
+        for key, v in t["arms"].items():
+            nv = new[tag]["arms"].get(key)
+            if nv is None or nv["keep"] != v["keep"]:
+                diffs.append(f"{tag} arm {key}: keep {v['keep']} -> {None if nv is None else nv['keep']}")
+    return diffs
+
+
 def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--tier", type=int, choices=TIERS, required=True)
+    tier = ap.parse_args().tier
     rec = load()
     queries_of = defaultdict(list)
     for (b, _, _, _, q) in rec:
@@ -212,7 +253,23 @@ def main() -> int:
             if not v["keep"]:
                 print(f"  arm dropped {k}: est {v['est_step_min']} min, missing {v['missing']}")
         out[tag] = t
-    (RUN / "queries.json").write_text(json.dumps(out, indent=2) + "\n")
+    if tier > 1:
+        diffs = frozen_changes(json.loads((RUN / f"queries-t{tier - 1}.json").read_text()), out)
+        if diffs:
+            print(f"TIER {tier} WOULD MOVE SETS A LOWER TIER HAS TIMED (nothing written):")
+            for d in diffs:
+                print("  ", d)
+            return 4
+    text = json.dumps(out, indent=2) + "\n"
+    (RUN / f"queries-t{tier}.json").write_text(text)
+    (RUN / "queries.json").write_text(text)  # the latest tier's: stage.py, make_plan.py, review.py
+    if tier == 1:
+        ks = ksweep_select(rec, out, K_QUERIES)
+        (RUN / "ksweep.json").write_text(json.dumps(ks, indent=2) + "\n")
+        print(f"K sweep: {len(ks['entries'])} queries, {len(ks['rejected'])} rejected")
+        for e in ks["entries"]:
+            print(f"  {e['bench']} {e['query']}: cells {e['cells']}, K {e['ks']}"
+                  + (f" (linked from {e['linked_from']})" if e["linked_from"] else ""))
     tot = {f"{tag}/{o}": [sum(len(b["by_opt"][o][k]) for b in v["benches"].values())
                           for k in ("criterion", "side", "excluded")]
            for tag, v in out.items() for o in OPTS}
