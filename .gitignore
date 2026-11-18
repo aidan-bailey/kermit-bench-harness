@@ -1,0 +1,7 @@
+# The harness's own files only (2026-11-18, the tiers): everything else in the run dir is
+# data, results or a build (sources/, cache/, criterion/, reports/, logs/, src/, bin/, ...).
+/*
+!/.gitignore
+!/README.md
+!/scripts/
+__pycache__/

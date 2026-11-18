@@ -1,0 +1,291 @@
+"""Shared definitions of the next full sweep. The other scripts import it and add this
+directory to sys.path themselves, since `python3 -I` leaves it out.
+
+The harness is the 2026-10-24 sweep's, adapted on 2026-10-27 for report schema v6 (the
+measure layer and `bench probe`), on 2026-11-02 for v7 and on 2026-11-03 for v8 (`SCHEMA`);
+README.md lists the
+changes. The design is the one the user decided for the 2026-10-24 sweep, and it is to be
+confirmed at launch:
+- workloads C: WatDiv, LUBM, triangle, H2O, SNAP and JOB;
+- one optimiser, cost-based (the user, 2026-11-18, for the thesis sweep and this pilot alike;
+  it was cost-based and cardinality before, and `cardinality` is dropped from `OPTS`);
+- the arms and the hybrid replicates.
+On 2026-11-03 the user added the binary hash join as a fourth cell (`INDEX`, below). On
+2026-11-05 the user added the Oxford DSI workload (`ox`, below), the thesis's scale and skew
+axes, read from deduplicated copies of the local cache (oxford_prepare.py), and the
+external engines, DuckDB and Nemo (`ENGINES`, below), with an engine phase that measures
+every engine pair directly (RQ1.4). On 2026-11-12 the user added R-MAT (`rmat`, below), the
+committed nine-YAML grid, to supersede Oxford as the scale and skew workload, under the
+harness's own rule (CRIT_MAX_S, the side sets) with a longer prescreen watchdog
+(RMAT_TIMEOUT_S), and scale 24 as three scale-up candidates (SCALE). On 2026-11-17 the user
+added the paper unit, the closest-to-paper HashTrie configuration as one arm on every
+workload, the paper's ablation on R-MAT, and `end-to-end` on the units with lazy expansion
+(`PAPER`, below).
+
+Paths come from this file's location, so the run dir can be renamed before launch.
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+# SWEEP_RUN overrides the run dir for dry runs of the planning scripts (never in the chain).
+RUN = Path(os.environ.get("SWEEP_RUN", Path(__file__).resolve().parent.parent))
+BENCH_DIR = RUN / "cache/kermit/benchmarks"
+# The pilot (2026-11-10) is self-contained, so it can be rsynced to the benchmark node: every
+# source dataset is a copy (or hard link) under sources/, taken on 2026-11-10 from the dev
+# host's caches the prepared sweep read (SOURCES/README.md lists where each came from).
+SOURCES = RUN / "sources"
+SMOKE = SOURCES  # was bench-smoke-2026-10-23-2607a04/xdg/kermit/benchmarks
+JOB97 = SOURCES / "job"  # was job-97/xdg/kermit/benchmarks
+WATDIV_PRELIM = SOURCES / "watdiv-stress-100-test-1-prelim"
+# Generated on the node by scripts/gen_scale.sh (the scale-up candidates, SCALE below).
+GEN = SOURCES / "gen"
+WATDIV_UPSTREAM = SOURCES / "watdiv-upstream"
+# PILOT (a marker file in the run dir): the dress rehearsal. One replicate, Criterion at 10
+# samples, trimmed query sets (select_queries.py), and the scale and thread phases. The
+# thesis sweep's run dir has no marker.
+PILOT = (RUN / "PILOT").exists()
+
+# The optimisers every shared cell runs under. `cardinality` was dropped on 2026-11-18 (the user):
+# the thesis sweep plans with cost-based only, and since kermit 6359b05a cost-based also gives
+# the binary hash join its own join order (`--join-order` follows `--optimiser`). Every
+# script reads this list (prescreen.sh through `opts`), so it is the one place to change.
+OPTS = ["cost-based"]
+OPT_SHORT = {"cost-based": "cb"}
+# The shared cells, the three worst-case optimal joins: every query set is taken over them.
+CELLS = {"tree": "tree-trie", "column": "column-trie", "hash": "hash-trie"}
+# The binary hash join (the user, 2026-11-03: a fourth cell, cost-based only, on every
+# workload). It is the baseline for what the shared cells buy, so it must not shape their
+# sets: a query it cannot run in time leaves only its own set. Its sets are drawn from the
+# shared cost-based sets (select_queries.py), and it runs its own derived benchmarks
+# (`opt_bench(..., cell=INDEX)`). Under `ProbeKeys` its `plan` axis is the reordered plan
+# V', not the shared cells' variable order, so analyse.py checks its plans apart.
+INDEX = "index"
+# The external engines (the user, 2026-11-05: option A, every engine pair measured directly).
+# Like the index cell they run cost-based only, on sets of their own drawn from the shared
+# cost-based sets, so they never shape the shared sets. Each measures the metrics it is
+# compared with kermit on (CLAUDE.md, "Compare engines on like-for-like pairs only"):
+# DuckDB `end_to_end` (its hash tables are built inside its `iteration`), Nemo `build`,
+# `materialize` and `space` (it has no streamed `iteration`). DuckDB runs one thread, the
+# parallelism of kermit's joins. Their `plan` axis is the shared cells' prepared plan V
+# (Nemo follows it, DuckDB plans its own join order), so analyse.py checks it with V.
+ENGINES = {"duckdb": "end-to-end", "nemo": "build materialize space"}
+# Cells with sets of their own, drawn from the shared cost-based sets (`opt_bench(cell=...)`).
+OWN_SETS = (INDEX, *ENGINES)
+# The engine phase's kermit units (make_plan.py): every kermit cell measures the metrics the
+# engines are compared on, once, cost-based. `end-to-end` (a build plus one query) pairs with
+# DuckDB's, `materialize` with Nemo's; the latter has a prescreen guard (`materialize`).
+KERMIT_ENGINE_UNITS = {"e2e": "end-to-end", "mat": "materialize"}
+# The paper unit (the user, 2026-11-17): the closest-to-paper HashTrie configuration
+# (docs/data-structures/hash-trie.md, "the presized build") as one arm on the hash cell, on
+# every workload, cost-based, in every replicate its workload runs:
+# - singleton pruning and lazy child expansion (Freitag et al., TUM-I2082 §3.3.1);
+# - trie levels for the join keys only (#116; §3.1);
+# - every table sized once at 2^ceil(log2(1.25 |L|)) (Algorithm 2, line 3: root and child
+#   capacity `tuples` at load factor 0.8);
+# - the presized build: the tuples partitioned on the first join key's hash as they are
+#   copied, then the root filled in parallel (§3.3.2; its regions and tail are kermit's).
+# The hash stays SipHash, the default. The paper names no hash function (it gives AquaHash
+# and MurmurHash as examples of one whose collisions are rare), so the paper unit differs
+# from the default by the paper's optimisations alone, and the `fx` arm says what the hash
+# costs; HashIndex's SipHash default keeps the index cell on the same hash. The stack is
+# the join suite's `HashTrieSipPrunedLazyKeysPaper` (there at presized:2). PAPER_THREADS is
+# its build's thread count: 8, one per physical core of the benchmark node, for the pilot;
+# the thesis sweep sets it from the pilot's thread curve. Its build is parallel, so its
+# `build` compares with the other parallel builds (`p8`, `ps8`), not the serial cells.
+PAPER_THREADS = 8
+PAPER_SIZING = "--ds-config root-capacity=tuples,child-capacity=tuples,load-factor=0.8"
+PAPER_BUILD = f"--ds-build hash-trie=presized:{PAPER_THREADS}"
+# (arm, guard, flags): make_plan.py's arm name, prescreen.sh's guard name, and the flags.
+PAPER = (f"pp{PAPER_THREADS}", f"paper{PAPER_THREADS}",
+         f"--ds-layout-pruning on --ds-layout-expansion lazy --ds-layout-levels keys "
+         f"{PAPER_SIZING} {PAPER_BUILD}")
+# The paper's ablation (TUM-I2082 §5.4.2, Table 6: from every optimisation on, disable lazy
+# child expansion, then singleton pruning as well, then radix partitioning as well), on
+# R-MAT, the sweep's random graphs, as two more arms beside the paper unit. Its last step is
+# left out: kermit has no unpartitioned parallel build, so turning partitioning off would
+# drop the threads too; H2O's `r8` against the default measures partitioning on one thread.
+PAPER_ABLATION = [
+    (f"pp{PAPER_THREADS}-le", f"paper{PAPER_THREADS}-le",
+     f"--ds-layout-pruning on --ds-layout-levels keys {PAPER_SIZING} {PAPER_BUILD}"),
+    (f"pp{PAPER_THREADS}-le-sp", f"paper{PAPER_THREADS}-le-sp",
+     f"--ds-layout-levels keys {PAPER_SIZING} {PAPER_BUILD}"),
+]
+# Guards whose arm builds lazily: a lazy HashTrie's `iteration` runs on a fresh build per
+# sample (query_seconds' `lazy`). Guards whose arm also measures `end-to-end` (one build and
+# one query per sample): lazy expansion moves child building from `build` into `iteration`,
+# so only `end_to_end` shows its net, and the ablation's steps compare there too. Their base
+# is the engine phase's `e2e` unit (the default Layouts, cost-based, once; analyse.py).
+LAZY_GUARDS = {"lazy", PAPER[1]}
+E2E_GUARDS = {"lazy", PAPER[1], *(g for _, g, _ in PAPER_ABLATION)}
+CELL_ARGS = {
+    "tree": ["-i", "tree-trie", "-a", "leapfrog-triejoin"],
+    "column": ["-i", "column-trie", "-a", "leapfrog-triejoin"],
+    "hash": ["-i", "hash-trie", "-a", "hash-triejoin"],
+    INDEX: ["-i", "hash-index", "-a", "binary-hash-join"],
+    "duckdb": ["--engine", "duckdb", "--engine-threads", "1"],
+    "nemo": ["--engine", "nemo"],
+}
+
+# Workload tag -> [(derived benchmark name, source cache dir)]. The source dir holds the
+# parquet files. For every workload but WatDiv it also holds the benchmark.yml whose
+# queries and `expected` counts the derived benchmark copies; WatDiv is built from the
+# prelim sample instead (see stage.py).
+WORKLOADS: dict[str, list[tuple[str, Path | None]]] = {
+    "wd": [("sw-wd", None)],
+    "lubm": [("sw-lubm", SOURCES / "lubm-reference")],
+    "h2o": [("sw-h2o", SMOKE / "h2o"), ("sw-h2o-sorted", SMOKE / "h2o-sorted")],
+    "snap": [("sw-snap-amazon", SMOKE / "snap-com-amazon-smoke-amazon"),
+             ("sw-snap-dblp", SMOKE / "snap-com-dblp-smoke-dblp")],
+    "job": [(f"sw-job-{n}", JOB97 / f"job-{n}") for n in range(1, 34)],
+}
+# Oxford DSI (the user, 2026-11-05): uniform and zipf at scales s1-s6 (1K-32K rows per
+# relation before deduplication), three query shapes each. The committed YAMLs' ZivaHub URLs
+# are placeholders, so the data is the local cache's, deduplicated by oxford_prepare.py into
+# OXFORD_DIR (87 of the 96 files hold duplicate rows, which the sorted tries drop and the
+# hash cells count). Its counts and every file's digest are in OXFORD_TRUTH.
+OXFORD_DIR = RUN / "oxford"
+OXFORD_TRUTH = RUN / "groundtruth/oxford.json"
+OXFORD_BENCHES = [(f"sw-ox-{d}-s{n}", f"oxford-{d}-s{n}")
+                  for d in ("uniform", "zipf") for n in range(1, 7)]
+WORKLOADS["ox"] = [(name, OXFORD_DIR / src) for name, src in OXFORD_BENCHES]
+# R-MAT (the user, 2026-11-12): the nine committed grid YAMLs (`benchmarks/rmat-*.yml` at
+# COMMIT; docs/benchmarks/RMAT.md, "The committed grid"), generated on the dev host by
+# `bench gen rmat` with each YAML's flags into sources/rmat/ (`rmat-<scale>-<skew>-s<scale>`;
+# each meta.json's spec_hash equals the YAML's pin in kermit-bench/tests/spec_hashes.rs). The
+# queries are the YAMLs' subsets, with the count oracle's `expected`. It is the scale and
+# skew workload that supersedes Oxford: scales four apart from in-L3 to DRAM, three skews.
+RMAT_GRID = [("uniform", 12), ("uniform", 16), ("uniform", 20), ("mild", 12), ("mild", 16),
+             ("mild", 20), ("graph500", 12), ("graph500", 14), ("graph500", 16)]
+WORKLOADS["rmat"] = [(f"sw-rmat-{skew}-s{n}", SOURCES / "rmat" / f"rmat-{n}-{skew}-s{n}")
+                     for skew, n in RMAT_GRID]
+# R-MAT's prescreen watchdog (prescreen.sh), in place of QUERY_TIMEOUT_S (the user,
+# 2026-11-12). The grid keeps `clique4` of rmat-graph500-s14, whose single runs take 131-209 s
+# on the dev host (HashTrie slowest), so 1.5-2x slower Broadwell cores would put it over
+# 300 s, and a timeout on one shared cell drops the query from every cell's set.
+RMAT_TIMEOUT_S = 900.0
+# The scale-up candidates (the pilot, 2026-11-10): generated on the node (gen_scale.sh),
+# probed only (scale_probe.sh: every kermit cell and DuckDB, cost-based), never timed. They
+# measure what each scale costs, so the thesis sweep can choose its scales from data. Not in
+# WORKLOADS: the prescreen, the query sets and the plan never see them.
+# - wd1000: upstream watdiv.100M (WatDiv scale 1000) preprocessed by src/scripts/
+#   watdiv-preprocess, and the first instantiation of each template of its stress-1000
+#   test.1 workload (stage.py). No ground truth: the cells' counts must agree with DuckDB's.
+# - h2o1e8, h2o1e9: `bench gen h2o` at N = 1e8 and 1e9 (shuffled), with exact counts.
+# - snapyt: `bench gen snap --graph com-youtube`, with the count oracle's counts.
+# - rmat24u, rmat24m, rmat24g (the user, 2026-11-12): `bench gen rmat --scale 24` under the
+#   uniform, mild and Graph500 skews (268,435,456 edges, 536,870,912 rows), generated with
+#   `triangle` (the oracle's count, recorded in meta) but probed on one scan query instead,
+#   `Q(X, Y) :- edge(X, Y)` (stage.py): it builds the one `edge` index the grid's queries
+#   build, so it measures the build, the space and the peak RSS at scale 24 without a join
+#   that would run for hours, and its count (every row) is exact. Graph500 last and optional:
+#   its generation is oracle-bound (about 13 h on the dev host).
+SCALE: dict[str, list[tuple[str, Path | None]]] = {
+    "h2o1e8": [("sw-h2o-1e8", GEN / "h2o-100000000-pilot")],
+    "snapyt": [("sw-snap-youtube", GEN / "snap-com-youtube-pilot")],
+    "wd1000": [("sw-wd1000", None)],
+    "h2o1e9": [("sw-h2o-1e9", GEN / "h2o-1000000000-pilot")],
+    **{f"rmat24{skew[0]}": [(f"sw-rmat-24-{skew}", GEN / f"rmat-24-pilot-{skew}")]
+       for skew in ("uniform", "mild", "graph500")},
+}
+RMAT24_ROWS = 2 * 16 * 2**24  # both directions of edge_factor x 2^scale distinct edges
+WD1000_OUT = GEN / "watdiv-1000-out"  # the preprocessor's output (gen_scale.sh)
+# The thread curve (the pilot's `threads` phase): the parallel builds at these thread
+# counts on sw-h2o-1e8, each under its own placement (pin.sh): N <= 4 on node 0's physical
+# cores, 8 on every physical core with interleaved memory, 16 on every logical CPU.
+THREADS = [1, 2, 4, 8, 16]
+# A query whose estimated count or build time exceeds this anywhere goes in the side set.
+# The side set is timed by `bench probe` (single runs, verified), not Criterion; the rule is
+# the 2026-10-02 sweep's.
+# The report schema the harness reads. From v7 (2026-11-02) `iteration` and `end_to_end`
+# exclude the join's per-query setup, so v7 numbers are not comparable with v6's. v8
+# (2026-11-02, external engines) adds the `system` axis and engine rows and changes no
+# metric, so a v7 row is metric-compatible but comes from an older binary than COMMIT's.
+# analyse.py flags any report or probe row at another version.
+SCHEMA = 8
+CRIT_MAX_S = 10.0
+# Prescreen watchdog. A query whose describe step (one build and one count, `bench probe`)
+# runs longer than this is killed and recorded as timed out, which excludes it.
+QUERY_TIMEOUT_S = 300.0
+CALIB = "calib"
+NOWHERE = "c999999999"  # beyond every dictionary: a calib query matches nothing
+
+# Criterion settings of every timed step (run_bench.sh reads SAMPLES from here). The pilot
+# runs Criterion's minimum.
+SAMPLES = 10 if PILOT else 20
+# Seconds per Criterion function beyond warm-up and measurement (analysis, report, process
+# work). Calibrated 2026-10-27 on the efficiency A/B's v6 timed steps
+# (`-m build iteration space --verify`, TreeTrie, cost-based). With make_plan.py's 1.1
+# factor the model gives 1.18x the measured 721 s on WatDiv (123 queries) and 1.03x the
+# measured 246 s on JOB template 13 (4 queries).
+FN_OVERHEAD = 0.6
+
+
+def query_seconds(rec: dict, metrics: str, lazy: bool = False, n: int = SAMPLES,
+                  mutates: bool = False) -> float:
+    """Estimated wall seconds one query adds to a step, from its prescreen record.
+
+    The record gives B (`build_s`) and t (`count_s`), the `bench probe` single runs, M
+    (`materialize_s`, from a probe with `--materialize`), and I (`interval_s`), the describe
+    step's wall time: one build, one count, and the drop and report write after it. Under
+    the measure layer a timed step's query costs:
+    - its describe step, I, which also gives `space` (exact, so no extra cost) and the
+      `--verify` count;
+    - `iteration` over the describe set: max(1, t) warm-up plus max(1.2, n t) samples.
+      Under lazy HashTrie it runs on a fresh build per sample instead: 1 + (n + 1)(B + t);
+    - `build`: max(1, B) + max(1.2, n B);
+    - `end-to-end` (one build and one query per sample): max(1, B + t) + max(1.2, n (B + t));
+    - `materialize`: max(1, M) + max(1.2, n M), or 1 + (n + 1)(B + M) on a fresh build per
+      sample when materializing changes the built state (`mutates`: Nemo). A query over
+      `--materialize-max-bytes` records no M and is skipped by the step, so it adds nothing.
+    A side step (`bench probe`) costs I alone.
+    """
+    b, t, i = rec["build_s"] or 0.0, rec["count_s"] or 0.0, rec["interval_s"]
+    m = rec.get("materialize_s")
+    if metrics == "side":
+        return i
+    s = i + 0.3
+    if "iteration" in metrics:
+        s += (1 + (n + 1) * (b + t) if lazy else max(1, t) + max(1.2, n * t)) + FN_OVERHEAD
+    if "build" in metrics:
+        s += max(1, b) + max(1.2, n * b) + FN_OVERHEAD
+    if "end-to-end" in metrics:
+        s += max(1, b + t) + max(1.2, n * (b + t)) + FN_OVERHEAD
+    if "materialize" in metrics and m is not None:
+        s += (1 + (n + 1) * (b + m) if mutates else max(1, m) + max(1.2, n * m)) + FN_OVERHEAD
+    return s
+
+
+def all_benches() -> list[tuple[str, str, Path | None]]:
+    return [(tag, name, src) for tag, bs in WORKLOADS.items() for name, src in bs]
+
+
+def scale_benches() -> list[tuple[str, str, Path | None]]:
+    return [(tag, name, src) for tag, bs in SCALE.items() for name, src in bs]
+
+
+def opt_bench(name: str, opt: str, side: bool = False, cell: str | None = None) -> str:
+    """The derived benchmark holding `name`'s Criterion set (or side set) under `opt`. The
+    sets are per optimiser (select_queries.py, the 2026-10-24 amendment B). The index cell
+    and the engines have sets of their own (`<name>-cb-<cell>`, `<name>-cb-<cell>-side`);
+    every other cell runs the shared ones."""
+    return (f"{name}-{OPT_SHORT[opt]}" + (f"-{cell}" if cell in OWN_SETS else "")
+            + ("-side" if side else ""))
+
+
+def base_bench(bench: str) -> str:
+    """`sw-job-8-cb-side` -> `sw-job-8`: the source benchmark of a derived variant."""
+    for suffix in ("-side", *(f"-{c}" for c in OWN_SETS), *(f"-{s}" for s in OPT_SHORT.values()),
+                   "-pre"):
+        bench = bench.removesuffix(suffix)
+    return bench
+
+
+def tag_of(bench: str) -> str:
+    base = base_bench(bench)
+    for tag, name, _ in all_benches():
+        if base == name:
+            return tag
+    raise KeyError(bench)

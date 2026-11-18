@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Release build of COMMIT for the sweep, in two steps:
+# - `git archive` of COMMIT into src/ (KERMIT_WORKSPACE), which the build compiles;
+# - a build in an EMPTY CARGO_TARGET_DIR. A shared one let cargo reuse another commit's
+#   artifacts in the #107 A/B, because git archive dates files at the commit time.
+# The dev shell is src/'s own flake (path:), so the toolchain is exactly COMMIT's pin.
+# With the external engines (the user, 2026-11-05: option A, every engine pair measured), the
+# binary is built with `engine-duckdb,engine-nemo`. engine-duckdb links the dev shell's
+# Nix libduckdb (DUCKDB_LIB_DIR; kermit/build.rs writes its rpath), never the bundled C++
+# build, so the library must outlive the sweep: it gets a GC root in logs/.
+#
+# The pilot (2026-11-10) builds on the benchmark node: src/ ships in the run dir (the
+# archive was made on the dev host), so the build reads no repository, and a binary built
+# here would carry a store path for libduckdb that the node lacks. It uses BUILD_JOBS cores
+# (default 8, the node's physical cores).
+#
+#   scripts/build.sh > logs/build.log 2>&1
+set -u
+W=$(cd "$(dirname "$0")/.." && pwd)
+FULL=$(cat "$W/COMMIT")
+SHA=${FULL:0:7}
+export CARGO_TARGET_DIR=$W/target-build CARGO_BUILD_JOBS=${BUILD_JOBS:-8}
+[ -e "$CARGO_TARGET_DIR" ] && { echo "target dir exists; refusing"; exit 1; }
+[ -e "$W/bin/kermit-$SHA" ] && { echo "bin/kermit-$SHA exists; refusing"; exit 1; }
+[ "$(cat "$W/src/.sweep-commit" 2>/dev/null)" = "$FULL" ] \
+    || { echo "src/ is not the archive of $FULL (make it on the dev host: git archive); refusing"; exit 1; }
+echo "BUILD $SHA $(date -Is)"
+FEATURES=engine-duckdb,engine-nemo
+echo "FEATURES $FEATURES"
+nix develop "path:$W/src" --command bash -c "cd '$W/src' && rustc --version && nice -n 10 cargo build --release -p kermit --features $FEATURES 2>&1 | grep -E '^ *(Compiling kermit|Finished|error)'" || exit 1
+cp "$CARGO_TARGET_DIR/release/kermit" "$W/bin/kermit-$SHA" || exit 1
+sha256sum "$W/bin/kermit-$SHA"
+LIB=$(ldd "$W/bin/kermit-$SHA" | awk '/libduckdb/ {print $3}')
+[ -n "$LIB" ] && [ -e "$LIB" ] || { echo "libduckdb not resolved: $(ldd "$W/bin/kermit-$SHA" | grep duckdb)"; exit 1; }
+nix-store --add-root "$W/logs/libduckdb-$SHA.gcroot" --realise "$(echo "$LIB" | cut -d/ -f1-4)" > /dev/null || exit 1
+echo "LIBDUCKDB $LIB (GC root logs/libduckdb-$SHA.gcroot)"
+echo "BUILD_EXIT=0 $(date -Is)"

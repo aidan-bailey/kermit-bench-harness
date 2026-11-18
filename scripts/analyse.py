@@ -1,0 +1,384 @@
+"""Numbers from the steps finished so far. It uses no pandas, so it can run beside the
+timed steps; run it niced.
+- Times: Criterion's per-function median (kermit-lab's `median_ns`), then the median over
+  replicates.
+- Space: the report's exact `space` value (report v6 and later), the same in every
+  replicate.
+- Cells and arms compare by geomean over the queries every compared unit has. Sets are per
+  optimiser (select_queries.py, amendment 2), so optimisers compare that way too. Since
+  2026-11-18 cost-based is the only one (sweep.OPTS), so there is no optimiser ratio.
+- The index cell (sweep.INDEX, the binary hash join, cost-based only) has a table of its
+  own against the shared cells, over the queries all four have; the shared cells' tables
+  are unchanged by it. Its excluded queries (timed out where the shared cells did not) are
+  listed per workload.
+- The external engines (the engine phase: cost-based, once) get a table per workload on
+  like-for-like pairs only: DuckDB's `end_to_end` against every kermit cell's `e2e` unit,
+  Nemo's `build` and `space` against the replicates' default units, and its `materialize`
+  against the `mat` units; plus the queries each engine was excluded from. Their `plan` is
+  the shared cells' V and is checked with it.
+- The paper unit (sweep.PAPER, `pp8`) is an arm like any other in the arm tables. The units
+  that also measure `end_to_end` (sweep.E2E_GUARDS: `lz`, the paper unit and its ablation)
+  get a table per workload against the engine phase's `e2e` unit, the default Layouts on
+  the same metric. On R-MAT the paper's ablation (sweep.PAPER_ABLATION) gets a table of
+  each step against the paper unit, per metric, in the shape of TUM-I2082's Table 6. The
+  paper unit is not a build-mode arm: its Layouts change the trie, so its space differs.
+- JOB's 33 templates pool into one workload (`job`), as do H2O's and SNAP's benchmarks.
+- Oxford (`ox`) pools too, and also gets its own tables (the thesis's §6.4 scaling and §6.5
+  skew): per cell, each query shape's median at s1-s6 per distribution, zipf / uniform at
+  matched scale, and ColumnTrie / TreeTrie per distribution (H4a). A query in the side set
+  shows `-` there (the side table at the end has its single runs).
+- R-MAT (`rmat`, the user, 2026-11-12: the scale and skew workload that supersedes Oxford)
+  pools too, and gets the same view over its grid: per cell, each query's median by scale
+  per skew, and ColumnTrie / TreeTrie per skew. Its large points are side-set single runs.
+- Integrity checks, which reports from v6 on make free:
+  - every report and verified probe row at `sweep.SCHEMA` (v8). Every step runs one binary,
+    so a row at another version came from another binary: a v7 row is metric-compatible
+    (v8 changed no metric) but was built from older code and an older toolchain, and a v6
+    `iteration` includes the join's per-query setup, so neither may join a v8 median;
+  - one plan per (optimiser, query) across cells, arms and replicates (the planner reads
+    the catalog, never the structure); the index cell's `plan` is the reordered plan V'
+    (`ProbeKeys`), so its plans are checked apart, one per (optimiser, query) as well;
+  - one space per unit across replicates;
+  - a build-mode arm's space equals its base unit's, since the BuildMode rule pins contents
+    and capacities.
+
+    nice -n 19 python3 -I scripts/analyse.py [--tag wd,lubm,...]
+"""
+
+from __future__ import annotations
+
+import argparse
+import collections
+import json
+import math
+import statistics
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from sweep import (CELLS, ENGINES, INDEX, OPTS, PAPER, PAPER_ABLATION, PILOT, RUN, SAMPLES,  # noqa: E402
+                   SCHEMA, base_bench, tag_of)
+
+ap = argparse.ArgumentParser()
+ap.add_argument("--tag", default="wd,lubm,h2o,snap,job,ox,rmat")
+tags = ap.parse_args().tag.split(",")
+if PILOT:  # the user, 2026-11-10: pilot numbers are preliminary, and say so wherever they go
+    print(f"PILOT, PRELIMINARY: {RUN.name}, one replicate, Criterion {SAMPLES} samples, at most "
+          "three queries per set; probe rows are verified single runs. Not the thesis sweep.\n")
+
+plan = {f[0]: f for f in (l.rstrip("\n").split("\t") for l in (RUN / "plan.tsv").open())}
+crit = {}  # (group_id, function_id) -> Criterion median (ns)
+for bj in (RUN / "criterion").glob("*/*/new/benchmark.json"):
+    b = json.loads(bj.read_text())
+    est = json.loads((bj.parent / "estimates.json").read_text())
+    crit[(b["group_id"], b["function_id"])] = est["median"]["point_estimate"]
+
+vals = collections.defaultdict(list)  # (metric, tag, cell, opt, arm, bench/query) -> [per rep]
+plans = collections.defaultdict(set)  # (tag, opt, bench/query, V or V') -> plans seen
+schemas = collections.Counter()  # schema_version -> reports and verified probe rows at it
+steps_ok = 0
+for rp in sorted((RUN / "reports").glob("*.json")):
+    sid = rp.stem
+    if sid not in plan:
+        continue
+    log = RUN / "logs/steps" / f"{sid}.log"
+    if not log.exists() or not log.read_text().rstrip().splitlines()[-1].startswith("END rc=0"):
+        continue
+    _, phase, bench, query, cell, opt, metrics, rep, arm, flags, est = plan[sid]
+    if bench == "triangle":
+        continue
+    steps_ok += 1
+    tag = tag_of(bench)
+    for r in json.loads(rp.read_text()):
+        schemas[r.get("schema_version")] += 1
+        q = f"{base_bench(bench).removeprefix('sw-')}/{r['axes']['query']}"
+        for g in r["criterion_groups"]:
+            v = crit.get((g["group"], g["function"]))
+            if v is not None:
+                vals[(g["function"], tag, cell, opt, arm, q)].append(v)
+        for e in r["values"]:
+            if e["metric"] == "space":
+                vals[("space", tag, cell, opt, arm, q)].append(e["value"])
+        plans[(tag, opt, q, "V'" if cell == INDEX else "V")].add(r["axes"]["plan"])
+
+# The probes' plans join the check: the prescreen ran every query on every cell under every
+# optimiser of sweep.OPTS, and the side steps run the queries Criterion does not.
+for jsonl in (RUN / "prescreen/probe.jsonl", RUN / "side/probe.jsonl"):
+    if jsonl.exists():
+        for l in jsonl.read_text().splitlines():
+            r = json.loads(l)
+            if r["status"] == "verified" and r["query"] != "calib" and r["bench"] != "triangle":
+                q = f"{base_bench(r['bench']).removeprefix('sw-')}/{r['query']}"
+                plans[(tag_of(r["bench"]), r["optimiser"], q, "V'" if r["cell"] == INDEX else "V")].add(r["plan"])
+                schemas[r.get("schema_version")] += 1
+
+med = {k: statistics.median(v) for k, v in vals.items()}
+reps = {k: len(v) for k, v in vals.items()}
+# A build mode's base unit: the arm whose contents and capacities it must reproduce.
+BUILD_MODE_BASE = {"p8": "default", "inc": "default", "r8": "default", "ps8": "rt"}
+
+
+def gm(xs):
+    return math.exp(sum(map(math.log, xs)) / len(xs)) if xs else float("nan")
+
+
+def ft(ns):
+    return f"{ns / 1e3:.1f} µs" if ns < 1e6 else f"{ns / 1e6:.2f} ms" if ns < 1e9 else f"{ns / 1e9:.2f} s"
+
+
+def fb(b):
+    return f"{b / 2**20:.1f} MiB"
+
+
+def shared(metric, tag, units):
+    qs = None
+    for cell, opt, arm in units:
+        have = {k[5] for k in med if k[:5] == (metric, tag, cell, opt, arm)}
+        qs = have if qs is None else qs & have
+    return sorted(qs or [])
+
+
+def listed(items, limit=10):
+    return "".join(f"\n  {x}" for x in items[:limit]) + (f"\n  ... {len(items) - limit} more" if len(items) > limit else "")
+
+
+print(f"{steps_ok} finished steps")
+off = {v: n for v, n in schemas.items() if v != SCHEMA}
+print(f"schema: {sum(schemas.values())} reports and probe rows, {sum(off.values())} not at "
+      f"v{SCHEMA}" + (f" {off}: NOT from this sweep's binary, so not comparable with its numbers"
+                       if off else ""))
+multi = sorted((k, sorted(v)) for k, v in plans.items() if len(v) > 1)
+n_vp = sum(k[3] == "V'" for k in plans)
+print(f"plans: {len(plans)} (optimiser, query) pairs ({n_vp} of them "
+      f"the {INDEX} cell's V', checked apart), {len(multi)} with more than one plan "
+      "across cells, arms and replicates" + listed(multi))
+space_units = [k for k in vals if k[0] == "space"]
+uneven = sorted((k[1:], sorted(set(vals[k]))) for k in space_units if len(set(vals[k])) > 1)
+print(f"space: {len(space_units)} units, {len(uneven)} that differ across replicates" + listed(uneven))
+modes = [k for k in space_units if k[4] in BUILD_MODE_BASE]
+mode_diff = sorted((k[1:], med[k], med[("space", *k[1:4], BUILD_MODE_BASE[k[4]], k[5])])
+                   for k in modes if med.get(("space", *k[1:4], BUILD_MODE_BASE[k[4]], k[5]), med[k]) != med[k])
+print(f"build-mode space: {len(modes)} arm units, {len(mode_diff)} differing from their base unit "
+      "(arm bytes, base bytes)" + listed(mode_diff))
+for tag in tags:
+    for metric in ("iteration", "build", "space"):
+        f = fb if metric == "space" else ft
+        # Per optimiser: the queries every cell has under it (partial runs report what exists).
+        opts = [o for o in OPTS if shared(metric, tag, [(c, o, "default") for c in CELLS])]
+        if not opts:
+            continue
+        print(f"\n=== {tag}: {metric}, default layouts")
+        for opt in opts:
+            qs = shared(metric, tag, [(c, opt, "default") for c in CELLS])
+            row = []
+            for cell in CELLS:
+                v = [med[(metric, tag, cell, opt, "default", q)] for q in qs]
+                n = min(reps[(metric, tag, cell, opt, "default", q)] for q in qs)
+                row.append(f"gm {f(gm(v))} / sum {f(sum(v))} ({n}r)")
+            print(f"  {opt:12} ({len(qs)} q)" + "".join(f"  {x:>34}" for x in row))
+            base = {c: [med[(metric, tag, c, opt, "default", q)] for q in qs] for c in CELLS}
+            print(f"    geomean ratio to TreeTrie: "
+                  + ", ".join(f"{c} {gm([x / y for x, y in zip(base[c], base['tree'])]):.2f}" for c in CELLS))
+            if metric == "iteration":
+                wins = collections.Counter(min(CELLS, key=lambda c: med[(metric, tag, c, opt, "default", q)]) for q in qs)
+                print(f"    fastest cell per query: {dict(wins)}")
+        arms = sorted({(k[2], k[4]) for k in med if k[0] == metric and k[1] == tag and k[4] != "default"})
+        if arms:
+            print(f"  arms (cost-based; arm / default, geomean over shared queries):")
+        for cell, arm in arms:
+            sq = [k[5] for k in med if k[:5] == (metric, tag, cell, "cost-based", arm)
+                  and (metric, tag, cell, "cost-based", "default", k[5]) in med]
+            if not sq:
+                continue
+            r = [med[(metric, tag, cell, "cost-based", arm, q)] / med[(metric, tag, cell, "cost-based", "default", q)] for q in sq]
+            n = min(reps[(metric, tag, cell, "cost-based", arm, q)] for q in sq)
+            print(f"    {cell:7} {arm:5} {gm(r):6.2f}x  (min {min(r):.2f}, max {max(r):.2f}; {len(sq)} q, {n}r)")
+        # The binary hash join against the shared cells, over the queries all four have.
+        four = [*CELLS, INDEX]
+        qs = shared(metric, tag, [(c, "cost-based", "default") for c in four])
+        if qs:
+            ix = [med[(metric, tag, INDEX, "cost-based", "default", q)] for q in qs]
+            n = min(reps[(metric, tag, INDEX, "cost-based", "default", q)] for q in qs)
+            print(f"  {INDEX} (binary hash join), cost-based ({len(qs)} q): gm {f(gm(ix))} / sum {f(sum(ix))} ({n}r)")
+            for c in CELLS:
+                r = [x / med[(metric, tag, c, "cost-based", "default", q)] for x, q in zip(ix, qs)]
+                print(f"    {INDEX} / {c:7} {gm(r):7.2f}x  (min {min(r):.2f}, max {max(r):.2f})")
+            if metric == "iteration":
+                wins = collections.Counter(min(four, key=lambda c: med[(metric, tag, c, "cost-based", "default", q)]) for q in qs)
+                print(f"    fastest of the four per query: {dict(wins)}")
+    # The units with lazy expansion and the paper's ablation measure `end_to_end` too
+    # (sweep.E2E_GUARDS), against the engine phase's `e2e` unit on their cell: the default
+    # Layouts, the same metric, cost-based, once.
+    e2e_arms = sorted({(k[2], k[4]) for k in med if k[0] == "end_to_end" and k[1] == tag
+                       and k[3] == "cost-based" and k[4] not in ("default", "e2e")})
+    if e2e_arms:
+        print(f"\n=== {tag}: end_to_end, arms (cost-based; arm / the `e2e` unit, geomean over shared queries)")
+    for cell, arm in e2e_arms:
+        sq = [k[5] for k in med if k[:5] == ("end_to_end", tag, cell, "cost-based", arm)
+              and ("end_to_end", tag, cell, "cost-based", "e2e", k[5]) in med]
+        if not sq:
+            print(f"    {cell:7} {arm:11} no query shared with the `e2e` unit")
+            continue
+        r = [med[("end_to_end", tag, cell, "cost-based", arm, q)]
+             / med[("end_to_end", tag, cell, "cost-based", "e2e", q)] for q in sq]
+        n = min(reps[("end_to_end", tag, cell, "cost-based", arm, q)] for q in sq)
+        print(f"    {cell:7} {arm:11} {gm(r):6.2f}x  (min {min(r):.2f}, max {max(r):.2f}; {len(sq)} q, {n}r)")
+    # The paper's ablation (sweep.PAPER_ABLATION, in the shape of TUM-I2082's Table 6): each
+    # step against the paper unit, per metric, over the queries both have.
+    lines = []
+    for metric in ("build", "iteration", "end_to_end", "space"):
+        for arm, _, _ in PAPER_ABLATION:
+            sq = [k[5] for k in med if k[:5] == (metric, tag, "hash", "cost-based", arm)
+                  and (metric, tag, "hash", "cost-based", PAPER[0], k[5]) in med]
+            if sq:
+                r = [med[(metric, tag, "hash", "cost-based", arm, q)]
+                     / med[(metric, tag, "hash", "cost-based", PAPER[0], q)] for q in sq]
+                n = min(reps[(metric, tag, "hash", "cost-based", arm, q)] for q in sq)
+                lines.append(f"    {metric:10} {arm:11} {gm(r):6.2f}x  (min {min(r):.2f}, max {max(r):.2f}; {len(sq)} q, {n}r)")
+    if lines:
+        print(f"\n=== {tag}: paper ablation (step / {PAPER[0]}, hash, cost-based; geomean over shared queries)")
+        print("\n".join(lines))
+    if (RUN / "queries.json").exists() and tag in (sets := json.loads((RUN / "queries.json").read_text())):
+        ex = [(b.removeprefix("sw-"), q, why) for b, v in sets[tag]["benches"].items()
+              for q, why in v["index"]["excluded"].items()]
+        if ex:
+            print(f"  {INDEX} excluded, cost-based ({len(ex)} q; the shared cells ran them):" + listed(ex))
+    # The external engines (the engine phase: cost-based, once), on like-for-like pairs only:
+    # DuckDB's `end_to_end` against every kermit cell's (`e2e` units); Nemo's `build` and
+    # `space` against the replicates' default units, its `materialize` against the `mat` units.
+    kermit, lines = [*CELLS, INDEX], []
+    for eng, metric, karm in (("duckdb", "end_to_end", "e2e"), ("nemo", "build", "default"),
+                              ("nemo", "materialize", "mat"), ("nemo", "space", "default")):
+        f = fb if metric == "space" else ft
+        eq = sorted({k[5] for k in med if k[:5] == (metric, tag, eng, "cost-based", "default")})
+        if not eq:
+            continue
+        lines.append(f"  {eng} {metric} ({len(eq)} q): gm {f(gm([med[(metric, tag, eng, 'cost-based', 'default', q)] for q in eq]))}")
+        for c in kermit:
+            qs = [q for q in eq if (metric, tag, c, "cost-based", karm, q) in med]
+            if qs:
+                r = [med[(metric, tag, eng, "cost-based", "default", q)] / med[(metric, tag, c, "cost-based", karm, q)]
+                     for q in qs]
+                lines.append(f"    {eng} / {c:7} {gm(r):7.2f}x  (min {min(r):.2f}, max {max(r):.2f}; {len(qs)} q)")
+        if metric != "space":
+            allq = [q for q in eq if all((metric, tag, c, "cost-based", karm, q) in med for c in kermit)]
+            unit = lambda c, q: med[(metric, tag, c, "cost-based", "default" if c == eng else karm, q)]  # noqa: E731
+            if allq:
+                wins = collections.Counter(min([eng, *kermit], key=lambda c: unit(c, q)) for q in allq)
+                lines.append(f"    fewest ns per query ({len(allq)} q all five ran): {dict(wins)}")
+    if lines:
+        print(f"\n=== {tag}: external engines, cost-based (engine phase; like-for-like pairs only)")
+        print("\n".join(lines))
+    if (RUN / "queries.json").exists() and tag in sets:
+        for eng in ENGINES:
+            ex = [(b.removeprefix("sw-"), q, why) for b, v in sets[tag]["benches"].items()
+                  for q, why in v["engines"][eng]["excluded"].items()]
+            if ex:
+                print(f"  {eng} excluded, cost-based ({len(ex)} q; the shared cells ran them):" + listed(ex))
+
+
+
+def oxford_tables():
+    """Scale and skew views of the Oxford workload. Keys are `ox-<dist>-s<n>/<query>`."""
+    scales, dists, shapes = range(1, 7), ("uniform", "zipf"), ("binary-join", "triangle", "six-way")
+
+    def at(metric, cell, opt, dist, n, shape):
+        return med.get((metric, "ox", cell, opt, "default", f"ox-{dist}-s{n}/{shape}"))
+
+    for metric in ("iteration", "build", "space"):
+        f = fb if metric == "space" else ft
+        for opt in OPTS:
+            cells = [*CELLS, INDEX] if opt == "cost-based" else list(CELLS)
+            if not any(at(metric, c, opt, d, n, s) for c in cells for d in dists for n in scales for s in shapes):
+                continue
+            print(f"\n=== ox: {metric} by scale, {opt} (median over replicates; - = side set or not run)")
+            for cell in cells:
+                for dist in dists:
+                    for shape in shapes:
+                        row = [at(metric, cell, opt, dist, n, shape) for n in scales]
+                        print(f"  {cell:7} {dist:7} {shape:11}" + "".join(
+                            f"  s{n} {f(v) if v is not None else '-':>10}" for n, v in zip(scales, row)))
+            print(f"  zipf / uniform at matched scale (geomean over the scales both ran):")
+            for cell in cells:
+                parts = []
+                for shape in shapes:
+                    r = [z / u for n in scales
+                         if (u := at(metric, cell, opt, "uniform", n, shape)) and (z := at(metric, cell, opt, "zipf", n, shape))]
+                    parts.append(f"{shape} {gm(r):.2f}x ({len(r)})" if r else f"{shape} -")
+                print(f"    {cell:7} " + ", ".join(parts))
+            print(f"  column / tree (H4a: does skew widen ColumnTrie's lead?), geomean over scales:")
+            for dist in dists:
+                parts = []
+                for shape in shapes:
+                    r = [c / t for n in scales
+                         if (t := at(metric, "tree", opt, dist, n, shape)) and (c := at(metric, "column", opt, dist, n, shape))]
+                    parts.append(f"{shape} {gm(r):.2f}x ({len(r)})" if r else f"{shape} -")
+                print(f"    {dist:7} " + ", ".join(parts))
+
+
+if "ox" in tags:
+    oxford_tables()
+
+
+def rmat_tables():
+    """Scale and skew views of the R-MAT grid (sweep.RMAT_GRID). Keys are
+    `rmat-<skew>-s<n>/<query>`; a point outside the grid or in the side set shows `-`."""
+    from sweep import RMAT_GRID
+    skews = ("uniform", "mild", "graph500")
+    scales = sorted({n for _, n in RMAT_GRID})
+    queries = ("triangle", "path3", "cycle4", "clique4")
+
+    def at(metric, cell, opt, skew, n, q):
+        return med.get((metric, "rmat", cell, opt, "default", f"rmat-{skew}-s{n}/{q}"))
+
+    for metric in ("iteration", "build", "space"):
+        f = fb if metric == "space" else ft
+        for opt in OPTS:
+            cells = [*CELLS, INDEX] if opt == "cost-based" else list(CELLS)
+            if not any(at(metric, c, opt, k, n, q) for c in cells for k in skews for n in scales for q in queries):
+                continue
+            print(f"\n=== rmat: {metric} by scale, {opt} (median over replicates; - = side set, not run or off the grid)")
+            for cell in cells:
+                for skew in skews:
+                    for q in queries:
+                        row = [at(metric, cell, opt, skew, n, q) for n in scales]
+                        if any(v is not None for v in row):
+                            print(f"  {cell:7} {skew:8} {q:8}" + "".join(
+                                f"  s{n} {f(v) if v is not None else '-':>10}" for n, v in zip(scales, row)))
+            print(f"  column / tree per skew, geomean over the scales both ran:")
+            for skew in skews:
+                parts = []
+                for q in queries:
+                    r = [c / t for n in scales
+                         if (t := at(metric, "tree", opt, skew, n, q)) and (c := at(metric, "column", opt, skew, n, q))]
+                    if r:
+                        parts.append(f"{q} {gm(r):.2f}x ({len(r)})")
+                print(f"    {skew:8} " + (", ".join(parts) or "-"))
+
+
+if "rmat" in tags:
+    rmat_tables()
+
+side = RUN / "side/probe.jsonl"
+if side.exists():
+    latest = {}
+    for l in side.read_text().splitlines():
+        r = json.loads(l)
+        rep, att = r["label"].removeprefix("side-r").split("-a")
+        # The arm tells the engine phase's `mat` probes (with --materialize) from the
+        # replicates' default ones on the same benchmark, cell and replicate.
+        k = (r["bench"], r["query"], r["cell"], r["optimiser"], r["arm"], int(rep))
+        if r["query"] != "calib" and (k not in latest or int(att) > latest[k][0]):
+            latest[k] = (int(att), r)
+    by = collections.defaultdict(list)
+    nan = float("nan")
+    for (b, q, c, o, a, rep), (_, r) in latest.items():
+        ok = r["status"] == "verified"
+        by[(b, q, c, o, a)].append(tuple((r.get(f) if ok and r.get(f) is not None else nan)
+                                         for f in ("build_s", "count_s", "materialize_s")))
+    print("\n=== side set: `bench probe` single runs, seconds (median over replicates; NOT Criterion)")
+    print(f"  {'bench':22} {'query':10} {'cell':7} {'optimiser':12} {'arm':8} {'build':>9}   {'count':>9}"
+          f"   {'materialize':>11}")
+    for (b, q, c, o, a), v in sorted(by.items()):
+        build, count, mat = (statistics.median(x) for x in zip(*v))
+        print(f"  {b:22} {q:10} {c:7} {o:12} {a:8} {build:9.2f} s {count:9.2f} s {mat:11.2f} s  ({len(v)}r)")
