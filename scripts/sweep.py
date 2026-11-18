@@ -27,8 +27,11 @@ Paths come from this file's location, so the run dir can be renamed before launc
 
 from __future__ import annotations
 
+import collections
+import json
 import os
 from pathlib import Path
+from typing import NamedTuple
 
 # SWEEP_RUN overrides the run dir for dry runs of the planning scripts (never in the chain).
 RUN = Path(os.environ.get("SWEEP_RUN", Path(__file__).resolve().parent.parent))
@@ -161,6 +164,13 @@ RMAT_GRID = [("uniform", 12), ("uniform", 16), ("uniform", 20), ("mild", 12), ("
              ("mild", 20), ("graph500", 12), ("graph500", 14), ("graph500", 16)]
 WORKLOADS["rmat"] = [(f"sw-rmat-{skew}-s{n}", SOURCES / "rmat" / f"rmat-{n}-{skew}-s{n}")
                      for skew, n in RMAT_GRID]
+# LSQB (the user, 2026-11-18: tier 3): SF 0.1, 1 and 10, queries q1-q4 with LSQB's published
+# counts as `expected` (kermit docs/benchmarks/LSQB.md), from `bench gen lsqb` caches in
+# sources/lsqb/ generated on the dev host (README, "Tiers"). It runs the four cells and `e2e`
+# only (unit_tier); its tries are two levels deep, like R-MAT's.
+LSQB_SCALES = ("0.1", "1", "10")
+WORKLOADS["lsqb"] = [(f"sw-lsqb-sf{s.replace('.', '')}", SOURCES / "lsqb" / f"lsqb-sf{s}-sweep")
+                     for s in LSQB_SCALES]
 # R-MAT's prescreen watchdog (prescreen.sh), in place of QUERY_TIMEOUT_S (the user,
 # 2026-11-12). The grid keeps `clique4` of rmat-graph500-s14, whose single runs take 131-209 s
 # on the dev host (HashTrie slowest), so 1.5-2x slower Broadwell cores would put it over
@@ -289,3 +299,49 @@ def tag_of(bench: str) -> str:
         if base == name:
             return tag
     raise KeyError(bench)
+
+
+# The tiers (the user, 2026-11-18; kermit docs/specs/2026-11-18-thesis-sweep-tiers-design.md).
+# Tier 1 is what a Results or Experimentation section has nothing to stand on without, tier 2
+# what an examiner will ask of tier 1, tier 3 the ablations and extremes. chain.sh runs them in
+# order, each with its own prescreen, query selection and plan, so a cut by the deadline
+# leaves every earlier tier complete. `unit_tier` is the one table: prescreen.sh (through
+# `probes`), select_queries.py, make_plan.py, review.py and analyse.py all ask it.
+TIERS = (1, 2, 3)
+WORKLOAD_TIER = {"tri": 1, "rmat": 1, "wd": 1, "job": 1, "h2o": 1, "lubm": 2, "snap": 2,
+                 "ox": 3, "lsqb": 3}
+# Nemo, and the kermit `mat` units it is compared with: tier 1 on these, 2 on JOB (12.8 h of
+# the dev-host engine estimate), 3 elsewhere. DuckDB: tier 2 on tier-1 workloads, else 3.
+NEMO_TIER1 = {"rmat", "wd", "h2o"}
+# Tier-2 arms: `keys` (#116) everywhere and the paper's ablation; on H2O 1e7 also the paper
+# unit's build comparators (PAPER: compare its `build` with `p8` and `ps8` only). Every other
+# arm, the single-setting ones, is tier 3.
+TIER2_ARMS = {"ky", *(arm for arm, _, _ in PAPER_ABLATION)}
+H2O_TIER2_ARMS = {"p8", "ps8"}
+LSQB_UNITS = {"default", "e2e"}  # LSQB runs the four cells and `e2e` only
+
+
+def is_k_arm(arm: str) -> bool:
+    """A K-sweep step's arm, `k<K>` (`ky` is the keys arm)."""
+    return arm[:1] == "k" and arm[1:].isdigit()
+
+
+def unit_tier(tag: str, cell: str, arm: str, rep: int = 1) -> int | None:
+    """The tier of a plan unit or a prescreen probe's unit: its workload tag (`tri` for the
+    sanity steps), cell (a shared cell, INDEX or an engine), arm (`default`, `e2e`, `mat`, a
+    make_plan.py arm name, or `k<K>` for a K-sweep step) and replicate. Replicates 2-3 are
+    tier 2 at the earliest. None: not in the sweep (LSQB runs its four cells and `e2e`)."""
+    if tag == "lsqb" and (cell in ENGINES or arm not in LSQB_UNITS):
+        return None
+    w = WORKLOAD_TIER[tag]
+    if cell == "nemo" or arm == "mat":
+        t = 1 if tag in NEMO_TIER1 else 2 if tag == "job" else 3
+    elif cell == "duckdb":
+        t = 2 if w == 1 else 3
+    elif arm in ("default", "e2e", PAPER[0]) or is_k_arm(arm):
+        t = w
+    elif arm in TIER2_ARMS or (tag == "h2o" and arm in H2O_TIER2_ARMS):
+        t = max(2, w)
+    else:
+        t = 3
+    return max(t, 2) if rep >= 2 else t
