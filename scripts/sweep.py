@@ -235,7 +235,7 @@ FN_OVERHEAD = 0.6
 
 
 def query_seconds(rec: dict, metrics: str, lazy: bool = False, n: int = SAMPLES,
-                  mutates: bool = False) -> float:
+                  mutates: bool = False, k: int = 1) -> float:
     """Estimated wall seconds one query adds to a step, from its prescreen record.
 
     The record gives B (`build_s`) and t (`count_s`), the `bench probe` single runs, M
@@ -247,7 +247,8 @@ def query_seconds(rec: dict, metrics: str, lazy: bool = False, n: int = SAMPLES,
     - `iteration` over the describe set: max(1, t) warm-up plus max(1.2, n t) samples.
       Under lazy HashTrie it runs on a fresh build per sample instead: 1 + (n + 1)(B + t);
     - `build`: max(1, B) + max(1.2, n B);
-    - `end-to-end` (one build and one query per sample): max(1, B + t) + max(1.2, n (B + t));
+    - `end-to-end` (one build and K = `k` queries per sample, `--queries-per-build`; the K
+      sweep sets it): max(1, B + K t) + max(1.2, n (B + K t));
     - `materialize`: max(1, M) + max(1.2, n M), or 1 + (n + 1)(B + M) on a fresh build per
       sample when materializing changes the built state (`mutates`: Nemo). A query over
       `--materialize-max-bytes` records no M and is skipped by the step, so it adds nothing.
@@ -263,7 +264,8 @@ def query_seconds(rec: dict, metrics: str, lazy: bool = False, n: int = SAMPLES,
     if "build" in metrics:
         s += max(1, b) + max(1.2, n * b) + FN_OVERHEAD
     if "end-to-end" in metrics:
-        s += max(1, b + t) + max(1.2, n * (b + t)) + FN_OVERHEAD
+        e = b + k * t
+        s += max(1, e) + max(1.2, n * e) + FN_OVERHEAD
     if "materialize" in metrics and m is not None:
         s += (1 + (n + 1) * (b + m) if mutates else max(1, m) + max(1.2, n * m)) + FN_OVERHEAD
     return s
