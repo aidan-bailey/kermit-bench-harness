@@ -1,9 +1,28 @@
+# kermit benchmark harness
+
+The scripts that run the benchmark sweeps of [kermit](https://github.com/aidan-bailey/kermit),
+the Rust platform of a Masters thesis on the Leapfrog Triejoin across data structures. From
+the source datasets to verified, timed JSON reports, they drive kermit's own `kermit bench`
+CLI at one pinned commit (6359b05a, the run directory's `COMMIT` file) on one benchmark node,
+and `scripts/analyse.py` summarises the reports. Only the harness is tracked: the datasets,
+kermit's source archive, the binary and the results stay in the run directory
+(`.gitignore`). Paths such as `../full-sweep-2026-10-27/` name sibling run directories on
+the author's machine.
+
+The rest of this file is the run's notebook, so its decisions are dated and attributed
+("the user" is the thesis author). Tests: `uv run --with pytest --with pyyaml pytest
+scripts/tests` from the run directory.
+
+Licensed under either of [Apache-2.0](LICENSE-APACHE.txt) or [MIT](LICENSE-MIT.txt) at your
+option, as kermit is.
+
 # Pilot sweep, prepared 2026-11-10 (not launched)
 
-The dress rehearsal for the thesis sweep, to run on the **benchmark node**: a dedicated
-machine with 2 × quad-core Intel Xeon E5-2637 v4 @ 3.5 GHz (Broadwell-EP, 15 MB L3 per
-socket), hyperthreading on (16 logical CPUs), 768 GiB of RAM (384 GiB per NUMA node), and
-NixOS 25.05. Its wall-clock budget is not known yet.
+The dress rehearsal for the thesis sweep, to run on the **benchmark node**: a machine with
+2 × quad-core Intel Xeon E5-2637 v4 @ 3.5 GHz (Broadwell-EP, 15 MB L3 per socket),
+hyperthreading on (16 logical CPUs), 768 GiB of RAM (384 GiB per NUMA node), and NixOS
+26.11 (2026-12-08; 25.05 when first described), booked for exclusive use. Its wall-clock
+budget is not known yet.
 
 **Status: prepared, NOT launched.** The harness is the prepared sweep's
 (`../full-sweep-2026-10-27/`, see its README for the design), made portable and extended

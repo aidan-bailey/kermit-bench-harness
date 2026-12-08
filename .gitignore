@@ -3,6 +3,8 @@
 /*
 !/.gitignore
 !/README.md
+!/LICENSE-APACHE.txt
+!/LICENSE-MIT.txt
 !/scripts/
 __pycache__/
 .loom/
