@@ -164,11 +164,26 @@ On a host with more than one node, `pin.sh` refuses to run without `numactl` on 
    node allows it; NUMA balancing off (`sysctl kernel.numa_balancing=0`), so the kernel does
    not move pages under a measured step. `loginctl enable-linger <user>` keeps the user
    systemd manager, and so the chain's scope, alive after logout.
+   **On the benchmark node (2026-12-08) there is no root,** and the node is a university's: change
+   nothing that persists, linger included. The settings stay as found (`schedutil`, turbo
+   on, NUMA balancing on; `environment.txt` records them), and the chain runs without the
+   user scope (step 4). Lix there has flakes on already.
 3. **Build** (about 5 min on 8 cores; needs flakes enabled):
 
        cd <dir>/pilot-2026-11-10 && scripts/build.sh > logs/build.log 2>&1
 
-4. **Run:**
+4. **Run,** without linger (the benchmark node):
+
+       nix shell nixpkgs#numactl nixpkgs#uv nixpkgs#python3 -c sh -c 'echo 1000 > /proc/self/oom_score_adj \
+         && exec setsid nohup scripts/chain.sh >> logs/chain.log 2>&1 < /dev/null' & disown
+
+   A `systemd-run --user` scope would die with the user manager at the last logout. The chain
+   outlives it because logind there does not kill user processes (`KillUserProcesses=no`).
+   There is no cap for the whole chain: `numactl --membind=0` holds every serial and socket
+   step to node 0's 384 GiB, and `oom_score_adj` 1000, which every step inherits, makes a
+   step the kernel OOM killer's first choice should an interleaved one exhaust the node. The
+   kill is a SIGKILL, recorded `killed` as under the cap. Where linger is on, the scope adds
+   that cap:
 
        nix shell nixpkgs#numactl nixpkgs#uv nixpkgs#python3 -c \
          setsid nohup systemd-run --user --scope -p MemoryMax=640G -p MemorySwapMax=0 \

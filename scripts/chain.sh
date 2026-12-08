@@ -19,14 +19,22 @@
 #
 # On the benchmark node (README.md, "Launch"), from the run dir:
 #
-#   nix shell nixpkgs#numactl nixpkgs#uv nixpkgs#python3 -c \
-#     setsid nohup systemd-run --user --scope -p MemoryMax=640G -p MemorySwapMax=0 \
+#   nix shell nixpkgs#numactl nixpkgs#uv nixpkgs#python3 -c sh -c 'echo 1000 > /proc/self/oom_score_adj \
+#     && exec setsid nohup scripts/chain.sh >> logs/chain.log 2>&1 < /dev/null' & disown
+#
+# (The benchmark node, 2026-12-08: no root and no linger, which a university machine must not be given,
+# so no `systemd-run --user` scope: the user manager, and the scope with it, stops when the
+# last session ends. KillUserProcesses is off there, so a setsid'd chain outlives the logout.
+# oom_score_adj 1000, inherited by every step, makes the chain's step the kernel OOM killer's
+# first choice over anything else on the node; it arrives as SIGKILL, which probe.py and
+# run_bench.sh record as killed. `numactl --membind=0` caps every serial and socket step at
+# node 0's memory.)
+#
+# Where linger is on, the scope variant adds a cap for the whole chain:
+#   ... -c setsid nohup systemd-run --user --scope -p MemoryMax=640G -p MemorySwapMax=0 \
 #       -p OOMPolicy=continue scripts/chain.sh >> logs/chain.log 2>&1 < /dev/null & disown
-#
-# (`systemd-run --scope` keeps the caller's environment, so numactl and uv stay on PATH.)
-#
-# OOMPolicy=continue matters. Under systemd's default (stop), one OOM kill stops the whole
-# scope without a FAILED line; the 2026-10-24 sweep lost 5.6 h that way.
+# OOMPolicy=continue matters there. Under systemd's default (stop), one OOM kill stops the
+# whole scope without a FAILED line; the 2026-10-24 sweep lost 5.6 h that way.
 # Relaunching resumes: the prescreen (probe.py) and run_bench skip finished work, and a
 # tier's finished selection (queries-t<N>.json) is reused. A step that ended KILLED or TIMEOUT
 # is retried on a relaunch when there is time, and a deadline skip of it cuts nothing; a scale
