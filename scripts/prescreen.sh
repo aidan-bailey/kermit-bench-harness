@@ -25,8 +25,9 @@
 #   relations on 2026-10-07), keys, the paper unit and its ablation (R-MAT), and
 #   `materialize` on the four kermit cells (one materialize run per query, which can take
 #   far longer than the count or exceed the memory cap). A guard that times out drops its arm.
-# R-MAT's probes have the watchdog sweep.RMAT_TIMEOUT_S (900 s) instead of 300 s, so
-# rmat-graph500-s14's `clique4` (131-209 s per cell on the dev host) survives slower cores.
+# The watchdog is sweep.QUERY_TIMEOUT_S (750 s since 2026-12-08; 300 s before). R-MAT's
+# probes have sweep.RMAT_TIMEOUT_S (900 s) instead, so rmat-graph500-s14's `clique4`
+# (131-209 s per cell on the dev host) survives slower cores.
 #
 # Resumable: probe.py skips recorded keys. Exit 3 if any query returned a wrong count or
 # failed other than by a timeout or a kill, and 1 if the tier is missing or its probe list
@@ -41,7 +42,7 @@ cd "$W"
 
 status=0
 probe() { # bench cell opt [arm flags]
-    local b=$1 c=$2 o=$3 arm=${4:-default} flags=${5:-} place to=${PROBE_TIMEOUT:-300}
+    local b=$1 c=$2 o=$3 arm=${4:-default} flags=${5:-} place to=${PROBE_TIMEOUT:-$QUERY_TIMEOUT}
     place=$(placement_for "$flags" "$b")
     [[ -z ${PROBE_TIMEOUT:-} && $b == sw-rmat-* ]] && to=$RMAT_TIMEOUT  # sweep.RMAT_TIMEOUT_S
     wait_quiet
@@ -51,7 +52,8 @@ probe() { # bench cell opt [arm flags]
     local rc=$?
     [ $rc -eq 0 ] || { echo "PRESCREEN_BAD $b $c $o $arm rc=$rc"; status=3; }
 }
-RMAT_TIMEOUT=$($PY -c "import sys; sys.path.insert(0, 'scripts'); from sweep import RMAT_TIMEOUT_S; print(int(RMAT_TIMEOUT_S))")
+read -r QUERY_TIMEOUT RMAT_TIMEOUT < <($PY -c "import sys; sys.path.insert(0, 'scripts'); from sweep import QUERY_TIMEOUT_S, RMAT_TIMEOUT_S; print(int(QUERY_TIMEOUT_S), int(RMAT_TIMEOUT_S))")
+[[ $QUERY_TIMEOUT =~ ^[0-9]+$ && $RMAT_TIMEOUT =~ ^[0-9]+$ ]] || { echo "prescreen.sh: cannot read the watchdogs from sweep.py"; exit 1; }
 benches() { $PY -c "import sys; sys.path.insert(0, 'scripts'); from sweep import WORKLOADS; print(' '.join(n for n, _ in WORKLOADS['$1']))"; }
 # Sourced by scale_probe.sh for probe() and benches(), which then runs its own loops.
 [ "${PRESCREEN_LIB_ONLY:-0}" = 1 ] && return 0

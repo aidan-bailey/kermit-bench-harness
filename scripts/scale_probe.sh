@@ -21,7 +21,7 @@ for b in "$@"; do
     [ -f "cache/kermit/benchmarks/$b-pre/benchmark.yml" ] || { echo "SCALE_SKIP $b (not staged)"; continue; }
     case "$b" in
         sw-h2o-1e9 | sw-rmat-24-*) PROBE_TIMEOUT=3600 ;;  # R-MAT: one build of 536,870,912 rows
-        sw-wd1000) PROBE_TIMEOUT=300 ;;   # the prescreen's: its incoming-star templates time out
+        sw-wd1000) PROBE_TIMEOUT=300 ;;   # not sweep.QUERY_TIMEOUT_S: its incoming-star templates time out, five cells each
         *) PROBE_TIMEOUT=900 ;;
     esac
     export PROBE_TIMEOUT

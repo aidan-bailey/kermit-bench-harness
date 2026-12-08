@@ -16,7 +16,7 @@ scripts/tests` from the run directory.
 Licensed under either of [Apache-2.0](LICENSE-APACHE.txt) or [MIT](LICENSE-MIT.txt) at your
 option, as kermit is.
 
-# Pilot sweep, prepared 2026-11-10 (not launched)
+# Pilot sweep, prepared 2026-11-10, launched 2026-12-08
 
 The dress rehearsal for the thesis sweep, to run on the **benchmark node**: a machine with
 2 × quad-core Intel Xeon E5-2637 v4 @ 3.5 GHz (Broadwell-EP, 15 MB L3 per socket),
@@ -24,9 +24,10 @@ hyperthreading on (16 logical CPUs), 768 GiB of RAM (384 GiB per NUMA node), and
 26.11 (2026-12-08; 25.05 when first described), booked for exclusive use. Its wall-clock
 budget is not known yet.
 
-**Status: prepared, NOT launched.** The harness is the prepared sweep's
-(`../full-sweep-2026-10-27/`, see its README for the design), made portable and extended
-(below). It was validated end to end on the dev host in a scratch copy (Validation, below).
+**Status: running on the benchmark node since 2026-12-08** (below, "The pilot on the node").
+The harness is the prepared sweep's (`../full-sweep-2026-10-27/`, see its README for the
+design), made portable and extended (below). It was validated end to end on the dev host in
+a scratch copy (Validation, below).
 
 ## What the pilot is for (the user, 2026-11-10)
 
@@ -214,14 +215,47 @@ On a host with more than one node, `pin.sh` refuses to run without `numactl` on 
    The chain's plan, review and run logs are per part (`plan-<part>.tsv`,
    `logs/review-<part>.out`, `logs/run_bench-<part>.out`; see "Tiers").
 - **Progress:** `logs/chain.log` (stages; `TIER N`, `TIER_CUT N`, `TIER_DONE N cut=<0|1>`;
-  `CHAIN_EXIT=0` or `FAILED <stage>`; `SCALE_FAILED` lines), `logs/prescreen-t<N>.out`,
-  `logs/run_bench-<part>.out` (`logs/run_bench-threads.out` for the thread curve),
-  `logs/gen_scale.out`, `logs/scale_probe.out`.
-- **Watch:** `kill -0 $(cat logs/chain.pid)`. **Stop:** kill that PID and its children;
-  relaunching resumes.
-- **Budget:** write a unix time to `DEADLINE` to impose one; the guard rereads it.
+  `CHAIN_EXIT=0` or `FAILED <stage>`; `SCALE_FAILED` lines), `logs/prescreen-t<N>.out`
+  (appended per launch since 2026-12-08), `logs/run_bench-<part>.out`
+  (`logs/run_bench-threads.out` for the thread curve), `logs/gen_scale.out`,
+  `logs/scale_probe.out`.
+- **Watch:** `kill -0 $(cat logs/chain.pid)`. **Stop:** signal the chain's whole session,
+  then the host sampler, which runs in a session of its own and stops only on `CHAIN_EXIT`
+  or `FAILED`:
+
+      pkill -TERM -s "$(cat logs/chain.pid)"; pkill -u "$(id -u)" -f "[h]ost_sampler.py $PWD"
+
+  A group kill (`kill -- -PID`) is not enough: `run_bench.sh`'s `timeout` puts each timed
+  step in a process group of its own. `probe.py` kills its `kermit` (also in a session of its
+  own) on SIGTERM and exits without a row, so the interrupted probe is retried. Relaunching
+  resumes.
+- **Budget:** write a unix time to `DEADLINE` to impose one; the guard rereads it. Only the
+  timed steps, the scale stages and the gate before tiers 2 and 3 read it: a tier's
+  prescreen runs to its end, so stopping inside one takes the Stop above. Rewrite a
+  `DEADLINE` that has passed before a relaunch, or every timed step is skipped.
 - **Bring back:** everything but `sources/`, `cache/` and `target-build/`, for
   `analyse.py` and `check_scale.py` on the dev host.
+
+## The pilot on the node (2026-12-08)
+
+Times are the node's log times (UTC+1).
+- **Launched** at 10:26 by README step 4, at harness 40cdc84 and kermit 6359b05a, with a
+  trial `DEADLINE` of 12:00 that the user set to see the launch work. Tier 1's prescreen
+  does not read `DEADLINE`, so the chain was stopped by hand at 12:00 (Stop, above), after 61
+  of the tier's 285 probes. The interrupted probe left no row. **Relaunched** at 12:02 with
+  `DEADLINE` 0. The relaunch re-walked the 61 probes in about 3 min, adding no row.
+- **Placement**, checked on a live probe: CPUs 0-3 with memory bound to node 0 (`serial`).
+  `both` ran the paper unit's `presized:8` builds.
+- **Speed:** the node ran the same binary 1.8-2.4x slower than the dev host per query on
+  R-MAT uniform s12 (tree cell), and 2.5x slower on WatDiv `q0005` (tree and column cells).
+- **Tier 1's prescreen**, at 201 of 285 probes:
+  - 1,543 of 1,556 rows verified;
+  - WatDiv `q0005` timed out on the hash cell (300 s), so it was skipped on `index` and Nemo;
+  - the binary hash join timed out (900 s) on R-MAT mild s20 `triangle` and Graph500 s14
+    `clique4`;
+  - Nemo skipped eight R-MAT queries over the 4 GiB materialize limit;
+  - peak RSS 12.1 GiB (JOB).
+  The 2026-12-08 entry in "What changed" holds what this changes for the thesis sweep.
 
 ## Setting up the thesis sweep (after the pilot)
 
@@ -234,6 +268,13 @@ On the node, beside the pilot's run dir (`P`), make the thesis run dir (`T`):
     mkdir "$T"/logs "$T"/bin             # bin/ is gitignored; build.sh copies into it
 
 No `PILOT` marker. Then, in `T`:
+0. Bring `scripts/` and `README.md` to the harness's latest commit: the pilot launched at
+   40cdc84, and the watchdog (`QUERY_TIMEOUT_S` 750 s) and the materialize limit
+   (`MATERIALIZE_MAX_BYTES` 64 GiB) came after ("What changed", 2026-12-08). Pull the public
+   repository over https (`origin` is an ssh URL the node may hold no key for), or rsync both
+   from the dev host. The tier gate then estimates `T`'s `materialize` probes low: in the
+   pilot, a query over 4 GiB recorded no materialize time, and in `T` it runs in full up to
+   64 GiB. Allow for that in `DEADLINE`.
 1. Set `sweep.PAPER_THREADS` from the pilot's thread curve, and commit it in the harness's git
    repository. If it changes from 8, the three guards `paper8`, `paper8-le` and `paper8-le-sp`
    (`sweep.PAPER` and `PAPER_ABLATION`) become `paper<N>`, `paper<N>-le` and `paper<N>-le-sp`,
@@ -302,6 +343,21 @@ No `PILOT` marker. Then, in `T`:
   `scripts/tests/` (pytest for the tier table, the probes, the K arithmetic, the frozen sets,
   and `compare_plans.py`). LSQB joined as a tier-3 workload (`sources/lsqb/`). `COMMIT` moved
   to 6359b05a.
+- **For the thesis sweep, from the pilot's first hours on the node (the user, 2026-12-08).**
+  The pilot itself keeps running the scripts it launched with (40cdc84); see "The pilot on
+  the node".
+  - `sweep.QUERY_TIMEOUT_S` 300 → 750 s, which `prescreen.sh` now reads instead of its own
+    literal 300. The node ran the same binary 1.8-2.5x slower per query than the dev host
+    the 300 s was set on, so WatDiv `q0005` on the hash cell (170 s there, about 420 s here)
+    timed out, and the rule that drops a query timed out on any shared cell took it out of
+    WatDiv. `scale_probe.sh` keeps 300 s for WatDiv 1000, whose incoming-star templates time
+    out anyway, five cells each.
+  - `sweep.MATERIALIZE_MAX_BYTES` = 64 GiB, passed as `--materialize-max-bytes` to every
+    `bench probe` (`probe.py`) and `bench run` (`run_bench.sh`). kermit's default, 4 GiB,
+    was sized for the 30 GiB dev host. It skipped Nemo on eight R-MAT queries in the pilot's
+    tier-1 prescreen (answers of 4.4-160 GB); 64 GiB admits six of them.
+  - `chain.sh` appends to `logs/prescreen-t<N>.out` instead of truncating it, so a relaunch
+    keeps the earlier launches' probe lines (the pilot's first launch lost its own that way).
 
 ## Expected cost
 

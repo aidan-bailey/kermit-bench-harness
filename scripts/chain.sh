@@ -113,7 +113,9 @@ select_tier() { # select_tier <tier>: the tier's prescreen and query sets, unles
     echo "STAGE_PRE tier $n $(date -Is)"
     $PY scripts/stage.py pre > logs/stage-pre.out 2>&1 || fail "stage pre (logs/stage-pre.out)"
     echo "PRESCREEN tier $n $(date -Is)"
-    scripts/prescreen.sh "$n" > "logs/prescreen-t$n.out" 2>&1 || fail "prescreen tier $n rc=$? (logs/prescreen-t$n.out)"
+    # Appended, not truncated: a relaunch keeps the earlier launches' probe lines (each launch
+    # opens with its own START line), whose rows probe.py then skips.
+    scripts/prescreen.sh "$n" >> "logs/prescreen-t$n.out" 2>&1 || fail "prescreen tier $n rc=$? (logs/prescreen-t$n.out)"
     echo "SELECT tier $n $(date -Is)"
     $PY scripts/select_queries.py --tier "$n" > "logs/select-t$n.out" 2>&1
     rc=$?; cat "logs/select-t$n.out"; [ $rc -eq 0 ] || fail "select tier $n rc=$rc"

@@ -118,3 +118,46 @@ def test_scale_stages_name_the_scale_candidates():
     stages = [(c, b) for t in SCALE_STAGES for c, b in SCALE_STAGES[t]]
     assert sorted(c for c, _ in stages) == sorted(SCALE) == sorted(SCALE_EST_MIN)
     assert all(b == SCALE[c][0][0] for c, b in stages)
+
+
+SCRIPTS = Path(__file__).resolve().parents[1]
+
+
+def test_probe_passes_the_materialize_limit(monkeypatch, tmp_path):
+    """Every `bench probe` carries sweep.MATERIALIZE_MAX_BYTES (the user, 2026-12-08), with or
+    without the arm's `--materialize`: kermit's default (4 GiB) skipped Nemo on R-MAT answers
+    the benchmark node holds."""
+    import probe
+    from sweep import MATERIALIZE_MAX_BYTES
+    seen = []
+
+    class Stop(Exception):
+        pass
+
+    def fake_popen(cmd, **_kw):
+        seen.append(cmd)
+        raise Stop
+
+    monkeypatch.setattr(probe.subprocess, "Popen", fake_popen)
+    for flags in ([], ["--materialize"]):
+        try:
+            probe.invoke("kermit", "sw-wd-pre", "tree", "cost-based", flags, None, 1.0,
+                         tmp_path / "report.json")
+        except Stop:
+            pass
+    assert len(seen) == 2
+    for cmd in seen:
+        i = cmd.index("--materialize-max-bytes")
+        assert cmd[i + 1] == str(MATERIALIZE_MAX_BYTES)
+        assert cmd.index("probe") < i  # a flag of the subcommand, after `probe <bench>`
+
+
+def test_shell_scripts_read_the_limits_from_sweep():
+    """prescreen.sh's default watchdog is sweep.QUERY_TIMEOUT_S, not a literal; run_bench.sh
+    passes sweep.MATERIALIZE_MAX_BYTES to every `bench run`; R-MAT's watchdog stays the longer."""
+    from sweep import RMAT_TIMEOUT_S
+    pre = (SCRIPTS / "prescreen.sh").read_text()
+    assert "PROBE_TIMEOUT:-$QUERY_TIMEOUT}" in pre and "QUERY_TIMEOUT_S" in pre
+    run = (SCRIPTS / "run_bench.sh").read_text()
+    assert "MATERIALIZE_MAX_BYTES" in run and '--materialize-max-bytes "$MAT_MAX"' in run
+    assert RMAT_TIMEOUT_S >= QUERY_TIMEOUT_S

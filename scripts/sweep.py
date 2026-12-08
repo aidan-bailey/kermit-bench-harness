@@ -82,6 +82,12 @@ OWN_SETS = (INDEX, *ENGINES)
 # engines are compared on, once, cost-based. `end-to-end` (a build plus one query) pairs with
 # DuckDB's, `materialize` with Nemo's; the latter has a prescreen guard (`materialize`).
 KERMIT_ENGINE_UNITS = {"e2e": "end-to-end", "mat": "materialize"}
+# `--materialize-max-bytes` on every `bench probe` and `bench run` (probe.py, run_bench.sh).
+# 64 GiB since the pilot's first launch (the user, 2026-12-08): kermit's default of 4 GiB was
+# sized for the 30 GiB dev host, and in the pilot's tier-1 prescreen it skipped Nemo on
+# eight R-MAT queries whose answers are 4.4-160 GB. 64 GiB admits six of those; a query over
+# it still skips `materialize` (no M, no verification), as before.
+MATERIALIZE_MAX_BYTES = 64 * 2**30
 # The paper unit (the user, 2026-11-17): the closest-to-paper HashTrie configuration
 # (docs/data-structures/hash-trie.md, "the presized build") as one arm on the hash cell, on
 # every workload, cost-based, in every replicate its workload runs:
@@ -218,8 +224,12 @@ THREADS = [1, 2, 4, 8, 16]
 SCHEMA = 8
 CRIT_MAX_S = 10.0
 # Prescreen watchdog. A query whose describe step (one build and one count, `bench probe`)
-# runs longer than this is killed and recorded as timed out, which excludes it.
-QUERY_TIMEOUT_S = 300.0
+# runs longer than this is killed and recorded as timed out, which excludes it. 750 s since
+# the pilot's first launch (the user, 2026-12-08): the benchmark node ran the same binary
+# 1.8-2.5x slower per query than the dev host the old 300 s was set on, so WatDiv q0005 on
+# the hash cell (170 s there) timed out and left WatDiv's sets. 300 s x 2.5 keeps the sets
+# the design was calibrated on. prescreen.sh reads it; RMAT_TIMEOUT_S stays above it.
+QUERY_TIMEOUT_S = 750.0
 CALIB = "calib"
 NOWHERE = "c999999999"  # beyond every dictionary: a calib query matches nothing
 

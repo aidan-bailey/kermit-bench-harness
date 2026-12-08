@@ -41,6 +41,9 @@ MAX_ATTEMPTS=${MAX_ATTEMPTS:-3}
 PY="uv run -q --with pyyaml python -I"
 source "$W/scripts/lib.sh"
 cd "$W"
+# sweep.MATERIALIZE_MAX_BYTES, passed to every `bench run` (probe.py passes it to `bench probe`).
+MAT_MAX=$($PY -c "import sys; sys.path.insert(0, 'scripts'); from sweep import MATERIALIZE_MAX_BYTES; print(MATERIALIZE_MAX_BYTES)")
+[[ $MAT_MAX =~ ^[0-9]+$ ]] || { echo "run_bench.sh: cannot read MATERIALIZE_MAX_BYTES from sweep.py"; echo "RUN_EXIT=1"; exit 1; }
 
 phases=" $* "
 declare -A CELL_ARGS=(
@@ -102,7 +105,7 @@ while IFS=$'\t' read -r id phase bench query cell opt metrics rep arm flags est_
             timeout -k 30 "$limit" scripts/pin.sh "$place" "$K" bench "${CRIT[@]}" --name "s${id%%-*}" \
                 --report-json "reports/$id.json" \
                 run "$bench" "${qargs[@]}" ${CELL_ARGS[$cell]} --optimiser "$opt" \
-                "${extra[@]}" -m "${mlist[@]}" --verify >> "$log" 2>&1 < /dev/null
+                --materialize-max-bytes "$MAT_MAX" "${extra[@]}" -m "${mlist[@]}" --verify >> "$log" 2>&1 < /dev/null
         fi
         rc=$?
         t1=$(date +%s)
