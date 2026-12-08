@@ -248,14 +248,25 @@ Times are the node's log times (UTC+1).
   `both` ran the paper unit's `presized:8` builds.
 - **Speed:** the node ran the same binary 1.8-2.4x slower than the dev host per query on
   R-MAT uniform s12 (tree cell), and 2.5x slower on WatDiv `q0005` (tree and column cells).
-- **Tier 1's prescreen**, at 201 of 285 probes:
-  - 1,543 of 1,556 rows verified;
-  - WatDiv `q0005` timed out on the hash cell (300 s), so it was skipped on `index` and Nemo;
+- **Tier 1's prescreen** ended at 18:27, all 285 probes:
+  - 2,350 of 2,367 rows verified, none wrong;
+  - WatDiv `q0005` timed out on the hash cell (300 s), so it was skipped on `index` and Nemo,
+    and its `materialize` guard did the same;
   - the binary hash join timed out (900 s) on R-MAT mild s20 `triangle` and Graph500 s14
-    `clique4`;
+    `clique4`, under both the default arm and `materialize`;
   - Nemo skipped eight R-MAT queries over the 4 GiB materialize limit;
   - peak RSS 12.1 GiB (JOB).
   The 2026-12-08 entry in "What changed" holds what this changes for the thesis sweep.
+- **Tier 1's timed run** started at 18:27: `plan-t1.tsv`, 494 steps, an estimated 728 min,
+  of which 37 steps (86 min) are `both` (the paper unit's `presized:8`). DuckDB has no tier-1
+  units (`unit_tier`: tier 2 or 3).
+- **False contention, fixed mid-run.** `host_sampler.py` read the sweep's CPU time only at a
+  window's two ends, so a step that exited inside a window read as other users' load (see the
+  2026-12-08 entry in "What changed"). The `presized:8` steps `t1_0013` and `t1_0018` were each
+  flagged twice with no other process on the node and ran three times, and `t1_0018` is
+  `CONTENDED_KEPT`; neither result is affected. The fixed sampler replaced the running one at
+  19:16 (`RESTARTED_SAMPLER` in `logs/chain.log`), between samples. This is the only script
+  the pilot changed after launch. Its own cost is about 1% of one core.
 
 ## Setting up the thesis sweep (after the pilot)
 
@@ -344,8 +355,8 @@ No `PILOT` marker. Then, in `T`:
   and `compare_plans.py`). LSQB joined as a tier-3 workload (`sources/lsqb/`). `COMMIT` moved
   to 6359b05a.
 - **For the thesis sweep, from the pilot's first hours on the node (the user, 2026-12-08).**
-  The pilot itself keeps running the scripts it launched with (40cdc84); see "The pilot on
-  the node".
+  The pilot itself keeps running the scripts it launched with (40cdc84), except
+  `host_sampler.py` since 19:16; see "The pilot on the node".
   - `sweep.QUERY_TIMEOUT_S` 300 → 750 s, which `prescreen.sh` now reads instead of its own
     literal 300. The node ran the same binary 1.8-2.5x slower per query than the dev host
     the 300 s was set on, so WatDiv `q0005` on the hash cell (170 s there, about 420 s here)
@@ -358,6 +369,13 @@ No `PILOT` marker. Then, in `T`:
     tier-1 prescreen (answers of 4.4-160 GB); 64 GiB admits six of them.
   - `chain.sh` appends to `logs/prescreen-t<N>.out` instead of truncating it, so a relaunch
     keeps the earlier launches' probe lines (the pilot's first launch lost its own that way).
+  - `host_sampler.py` re-reads the sweep's kermit processes every second inside its 30 s
+    window and adds up each pid's gain, so a step that exits inside the window loses only its
+    last second. Before this it read them at the window's two ends only. An exited step then
+    read as zero, and its last window counted as other users' load: 2.5-3.6 cores after a
+    `presized:8` step, over `CONTENDED_MAX` (2.5), so `run_bench.sh` re-ran the step up to
+    three times. That would have cost tier 1 up to about 5 h and the thread curve more. The
+    pilot took this fix at 19:16 (the user, 2026-12-08). `scripts/tests/test_host_sampler.py`.
 
 ## Expected cost
 
