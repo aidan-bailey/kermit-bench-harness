@@ -230,6 +230,17 @@ CRIT_MAX_S = 10.0
 # the hash cell (170 s there) timed out and left WatDiv's sets. 300 s x 2.5 keeps the sets
 # the design was calibrated on. prescreen.sh reads it; RMAT_TIMEOUT_S stays above it.
 QUERY_TIMEOUT_S = 750.0
+
+
+def watchdog_s(bench: str) -> float:
+    """A probe's watchdog for `bench`: RMAT_TIMEOUT_S for R-MAT, QUERY_TIMEOUT_S otherwise.
+    probe.py takes it as its default, so a side step (run_bench.sh passes no --timeout) gets
+    the watchdog the prescreen gave the same queries. Before this, side steps fell back to
+    QUERY_TIMEOUT_S: in the pilot on the benchmark node (2026-12-09) they timed out R-MAT
+    queries the prescreen had verified in 380-470 s, and the shared cells after the first
+    skipped them."""
+    return RMAT_TIMEOUT_S if bench.startswith("sw-rmat-") else QUERY_TIMEOUT_S
+
 CALIB = "calib"
 NOWHERE = "c999999999"  # beyond every dictionary: a calib query matches nothing
 
@@ -479,7 +490,7 @@ def prescreen_minutes(tier: int, pilot: Path = PILOT_PRESCREEN) -> float:
         return 0.0
     s, unmatched = 0.0, 0
     for p in probes(tier):
-        watchdog = RMAT_TIMEOUT_S if p.bench.startswith("sw-rmat-") else QUERY_TIMEOUT_S
+        watchdog = watchdog_s(p.bench)
         got = rows.get((p.bench, p.cell, p.opt, p.arm), [])
         unmatched += not got
         s += PROBE_START_S + sum(

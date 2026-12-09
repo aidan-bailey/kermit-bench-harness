@@ -267,6 +267,19 @@ Times are the node's log times (UTC+1).
   `CONTENDED_KEPT`; neither result is affected. The fixed sampler replaced the running one at
   19:16 (`RESTARTED_SAMPLER` in `logs/chain.log`), between samples. This is the only script
   the pilot changed after launch. Its own cost is about 1% of one core.
+- **Side steps on a 300 s watchdog, fixed mid-run.** `run_bench.sh` passes no `--timeout`
+  to a side step, so `probe.py` fell back to `QUERY_TIMEOUT_S` (300 s here), where the
+  prescreen had given R-MAT 900 s. R-MAT queries the prescreen verified in 380-470 s timed
+  out, and the shared cells after the first then skipped them. Tier 1 lost 12 side
+  measurements this way:
+  - Graph500 s14 `clique4`: tree timed out (384 s in the prescreen), column and hash skipped;
+  - mild s20 `triangle` under `mat`: tree timed out (379 s), column and hash skipped;
+  - the index cell on uniform s20 `triangle` and mild s16 `clique4`, under both the default
+    arm and `mat`, and on Graph500 s16 `triangle`;
+  - Nemo on mild s20 `triangle` (389 s).
+  The fix (the 2026-12-08 entry in "What changed", `sweep.watchdog_s`) was applied to the
+  node's `probe.py` at 07:07 on 2026-12-09, on top of 40cdc84 (`PATCHED_PROBE` in
+  `logs/chain.log`). Steps from `t1_0486` on take it.
 
 ## Setting up the thesis sweep (after the pilot)
 
@@ -356,7 +369,8 @@ No `PILOT` marker. Then, in `T`:
   to 6359b05a.
 - **For the thesis sweep, from the pilot's first hours on the node (the user, 2026-12-08).**
   The pilot itself keeps running the scripts it launched with (40cdc84), except
-  `host_sampler.py` since 19:16; see "The pilot on the node".
+  `host_sampler.py` since 19:16 and `probe.py`'s watchdog default since 07:07 the next day;
+  see "The pilot on the node".
   - `sweep.QUERY_TIMEOUT_S` 300 → 750 s, which `prescreen.sh` now reads instead of its own
     literal 300. The node ran the same binary 1.8-2.5x slower per query than the dev host
     the 300 s was set on, so WatDiv `q0005` on the hash cell (170 s there, about 420 s here)
@@ -376,6 +390,13 @@ No `PILOT` marker. Then, in `T`:
     `presized:8` step, over `CONTENDED_MAX` (2.5), so `run_bench.sh` re-ran the step up to
     three times. That would have cost tier 1 up to about 5 h and the thread curve more. The
     pilot took this fix at 19:16 (the user, 2026-12-08). `scripts/tests/test_host_sampler.py`.
+  - `probe.py`'s watchdog defaults to `sweep.watchdog_s(bench)`: `RMAT_TIMEOUT_S` for R-MAT,
+    `QUERY_TIMEOUT_S` otherwise. This is the rule `prescreen.sh` and the tier gate's
+    estimate already used. `run_bench.sh`'s side steps pass no `--timeout`, so they had
+    `QUERY_TIMEOUT_S` alone, and one cell's timeout made the next shared cells skip the
+    query. With the thesis sweep's 750 s that would still have cut off R-MAT queries
+    between 750 and 900 s. The pilot took this fix on 2026-12-09 (the user).
+    `test_probe_defaults_to_the_benchmarks_watchdog`.
 
 ## Expected cost
 

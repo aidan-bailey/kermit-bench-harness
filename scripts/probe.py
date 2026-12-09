@@ -19,7 +19,8 @@ the report file atomically. So for each query:
                   count; for an invocation's first query (the benchmark's `calib`) it
                   also holds process start, load and planning
 
-Watchdog: when no line arrives for --timeout seconds (one build and count ran that long),
+Watchdog: when no line arrives for --timeout seconds (one build and count ran that long;
+default sweep.watchdog_s(bench), 900 s for R-MAT, sweep.QUERY_TIMEOUT_S otherwise),
 the process is killed and the query in progress is recorded `timeout`. A process killed by
 anything else (the chain's cgroup memory cap) records `killed`. The query in progress is
 the first one missing from the report. The remaining queries then run one per invocation
@@ -27,7 +28,7 @@ the first one missing from the report. The remaining queries then run one per in
 invocation's single header also holds the load.
 
     python3 -I probe.py <kermit> <bench> <cell> <optimiser> <out.jsonl> --label L
-        [--arm NAME] [--arm-flags "..."] [--timeout 300]
+        [--arm NAME] [--arm-flags "..."] [--timeout S]
 
 Appends one JSON object per query to out.jsonl. A rerun skips (label, bench, cell,
 optimiser, arm, query) keys already recorded. Exit 3 if any query returned a wrong count or
@@ -52,7 +53,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import yaml  # noqa: E402
 
 from sweep import (BENCH_DIR, CALIB, CELL_ARGS, CELLS, MATERIALIZE_MAX_BYTES,  # noqa: E402
-                   QUERY_TIMEOUT_S, RUN)
+                   RUN, watchdog_s)
 
 HEADER = "--- bench probe metadata"
 QUERY = re.compile(r"^\s+query:\s+(\S+)")
@@ -192,8 +193,9 @@ def main() -> int:
     ap.add_argument("--label", required=True)
     ap.add_argument("--arm", default="default")
     ap.add_argument("--arm-flags", default="")
-    ap.add_argument("--timeout", type=float, default=QUERY_TIMEOUT_S)
+    ap.add_argument("--timeout", type=float, default=None)  # None: sweep.watchdog_s(bench)
     args = ap.parse_args()
+    timeout = args.timeout if args.timeout is not None else watchdog_s(args.bench)
     signal.signal(signal.SIGTERM, on_signal)
     signal.signal(signal.SIGINT, on_signal)
     flags = shlex.split(args.arm_flags)
@@ -259,7 +261,7 @@ def main() -> int:
     if len(todo) == len(names):
         report = work / "report.json"
         headers, info = invoke(args.kermit, args.bench, args.cell, args.optimiser, flags, None,
-                               args.timeout, report)
+                               timeout, report)
         stated = report_values(report)
         interval = {h["query"]: h["interval_s"] for h in headers if "query" in h}
         finished = [n for n in names if n in stated and n in interval]
@@ -281,7 +283,7 @@ def main() -> int:
             continue
         report = work / f"report-{name}.json"
         _, info = invoke(args.kermit, args.bench, args.cell, args.optimiser, flags, name,
-                         args.timeout, report)
+                         timeout, report)
         stated = report_values(report).get(name)
         if info["exit"] == 0 and stated:
             emit({**record_ok(name, stated, (stated["build_s"] or 0.0) + (stated["count_s"] or 0.0), "single"),

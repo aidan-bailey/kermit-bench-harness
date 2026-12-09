@@ -161,3 +161,33 @@ def test_shell_scripts_read_the_limits_from_sweep():
     run = (SCRIPTS / "run_bench.sh").read_text()
     assert "MATERIALIZE_MAX_BYTES" in run and '--materialize-max-bytes "$MAT_MAX"' in run
     assert RMAT_TIMEOUT_S >= QUERY_TIMEOUT_S
+
+
+def test_probe_defaults_to_the_benchmarks_watchdog(monkeypatch, tmp_path):
+    """With no --timeout (run_bench.sh's side steps pass none), probe.py takes the watchdog
+    the prescreen gave the benchmark: 900 s for R-MAT (the pilot on the node, 2026-12-09, lost
+    R-MAT side steps of 380-470 s to the 300 s default)."""
+    import probe
+    from sweep import RMAT_TIMEOUT_S, watchdog_s
+    seen = []
+
+    class Stop(Exception):
+        pass
+
+    def fake_invoke(kermit, bench, cell, opt, flags, only, timeout, report):
+        seen.append(timeout)
+        raise Stop
+
+    monkeypatch.setattr(probe, "invoke", fake_invoke)
+    monkeypatch.setattr(probe, "bench_queries", lambda bench: ["calib", "q1"])
+    for bench, extra in (("sw-rmat-graph500-s14-cb-side", []), ("sw-wd-cb-side", []),
+                         ("sw-rmat-graph500-s14-cb-side", ["--timeout", "5"])):
+        monkeypatch.setattr(sys, "argv", ["probe.py", "kermit", bench, "tree", "cost-based",
+                                          str(tmp_path / "out.jsonl"), "--label", "t", *extra])
+        try:
+            probe.main()
+        except Stop:
+            pass
+    assert seen == [RMAT_TIMEOUT_S, QUERY_TIMEOUT_S, 5.0]
+    assert watchdog_s("sw-rmat-mild-s20-pre") == RMAT_TIMEOUT_S
+    assert watchdog_s("sw-h2o-pre") == QUERY_TIMEOUT_S
