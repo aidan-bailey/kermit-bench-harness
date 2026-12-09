@@ -30,6 +30,12 @@ timed steps; run it niced.
 - R-MAT (`rmat`, the user, 2026-11-12: the scale and skew workload that supersedes Oxford)
   pools too, and gets the same view over its grid: per cell, each query's median by scale
   per skew, and ColumnTrie / TreeTrie per skew. Its large points are side-set single runs.
+- The four cells by query shape (KERMI-1, 2026-12-09): per workload, each query is acyclic or
+  cyclic by GYO reduction of its body, read from the staged benchmark YAMLs
+  (`cache/kermit/benchmarks/*/benchmark.yml`, which the bring-back must include); `iteration`,
+  `build`, `space` and the `e2e` units' `end_to_end` as geomean ratios to TreeTrie over the
+  queries all four have, per shape. Pooled, the index cell's wins on acyclic queries and its
+  losses on cyclic ones mostly measure a workload's mix of shapes.
 - the tiers (2026-11-18): steps planned, done and skipped by the deadline per plan part; the
   K sweep (ksweep.json: per pair, K* from the prescreen and from the phases, the measured
   crossover and their ratio, and the pairs where one cell won both phases); WatDiv under
@@ -56,12 +62,13 @@ import argparse
 import collections
 import json
 import math
+import re
 import statistics
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from sweep import (CELLS, ENGINES, INDEX, OPTS, PAPER, PAPER_ABLATION, PILOT, PLAN_PARTS, RUN,  # noqa: E402
+from sweep import (BENCH_DIR, CELLS, ENGINES, INDEX, OPTS, PAPER, PAPER_ABLATION, PILOT, PLAN_PARTS, RUN,  # noqa: E402
                    SAMPLES, SCHEMA, WORKLOAD_TIER, base_bench, is_k_arm, tag_of)
 
 ap = argparse.ArgumentParser()
@@ -150,6 +157,57 @@ def listed(items, limit=10):
     return "".join(f"\n  {x}" for x in items[:limit]) + (f"\n  ... {len(items) - limit} more" if len(items) > limit else "")
 
 
+def gyo_shape(rule: str) -> str:
+    """"acyclic" or "cyclic": the GYO reduction of a Datalog rule's body. It drops every
+    variable that occurs in one atom only, and every atom whose variables another atom covers,
+    until neither applies; the body is (alpha-)acyclic iff at most one atom is left. Variables
+    start with an uppercase letter (kermit-parser); constants and `_` join nothing."""
+    edges = [{t for t in (a.strip() for a in args.split(",")) if t[:1].isupper()}
+             for args in re.findall(r"\(([^()]*)\)", rule.split(":-", 1)[1])]
+    changed = True
+    while changed:
+        changed = False
+        count = collections.Counter(v for e in edges for v in e)
+        for e in edges:
+            if lone := {v for v in e if count[v] == 1}:
+                e -= lone
+                changed = True
+        for i, e in enumerate(edges):
+            if any(j != i and e <= f for j, f in enumerate(edges)):
+                del edges[i]
+                changed = True
+                break
+    return "acyclic" if len(edges) <= 1 else "cyclic"
+
+
+def query_shapes() -> dict[str, str]:
+    """`<bench>/<query>` (the `vals` key) -> its gyo_shape, from the staged benchmark YAMLs.
+    stage.py writes them with yaml.safe_dump; this reads the `queries:` entries of that output
+    (a plain scalar, folded onto deeper-indented lines) without PyYAML, which the dev host's
+    python3 lacks."""
+    shapes = {}
+    for yml in sorted(BENCH_DIR.glob("sw-*/benchmark.yml")):
+        bench = base_bench(yml.parent.name).removeprefix("sw-")
+        lines, name, in_queries = yml.read_text().splitlines(), None, False
+        for i, line in enumerate(lines):
+            in_queries = in_queries or line == "queries:"
+            if not in_queries:
+                continue
+            if m := re.match(r"- name: (\S+)$", line):
+                name = m[1]
+            elif (m := re.match(r"(\s+)query: (.*)$", line)) and name:
+                rule = m[2]
+                for nxt in lines[i + 1:]:
+                    if len(nxt) - len(nxt.lstrip()) <= len(m[1]):
+                        break
+                    rule += " " + nxt.strip()
+                shapes[f"{bench}/{name}"] = gyo_shape(rule)
+    return shapes
+
+
+shapes = query_shapes()
+
+
 print(f"{steps_ok} finished steps")
 for p in PLAN_PARTS:
     pf = RUN / f"plan-{p}.tsv"
@@ -224,6 +282,28 @@ for tag in tags:
             if metric == "iteration":
                 wins = collections.Counter(min(four, key=lambda c: med[(metric, tag, c, "cost-based", "default", q)]) for q in qs)
                 print(f"    fastest of the four per query: {dict(wins)}")
+    # The four cells by query shape (query_shapes): a cyclic query is where a worst-case
+    # optimal join can beat every binary plan, so each shape gets its own ratios.
+    four, lines = [*CELLS, INDEX], []
+    for shape in ("acyclic", "cyclic"):
+        for metric, arm in (("iteration", "default"), ("build", "default"), ("space", "default"),
+                            ("end_to_end", "e2e")):
+            qs = [q for q in shared(metric, tag, [(c, "cost-based", arm) for c in four]) if shapes.get(q) == shape]
+            if not qs:
+                continue
+            unit = lambda c, q: med[(metric, tag, c, "cost-based", arm, q)]  # noqa: E731
+            r = {c: gm([unit(c, q) / unit("tree", q) for q in qs]) for c in four}
+            least = collections.Counter(min(four, key=lambda c: unit(c, q)) for q in qs)
+            lines.append(f"  {shape:8} {metric:10} ({len(qs):3} q)  " + "  ".join(f"{c} {r[c]:5.2f}" for c in four)
+                         + f"   least per query: {dict(least)}")
+    unknown = sorted({k[5] for k in med if k[1] == tag and k[5] not in shapes})
+    if lines or unknown:
+        print(f"\n=== {tag}: by query shape (GYO on the body), cost-based, default layouts "
+              "(`end_to_end`: the `e2e` units); geomean ratio to TreeTrie over the queries all four have")
+        print("\n".join(lines))
+        if unknown:
+            print(f"  shape unknown (no staged benchmark.yml; bring back cache/kermit/benchmarks/*/benchmark.yml): "
+                  f"{len(unknown)} q" + listed(unknown))
     # The units with lazy expansion and the paper's ablation measure `end_to_end` too
     # (sweep.E2E_GUARDS), against the engine phase's `e2e` unit on their cell: the default
     # Layouts, the same metric, cost-based, once.

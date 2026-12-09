@@ -234,7 +234,14 @@ On a host with more than one node, `pin.sh` refuses to run without `numactl` on 
   prescreen runs to its end, so stopping inside one takes the Stop above. Rewrite a
   `DEADLINE` that has passed before a relaunch, or every timed step is skipped.
 - **Bring back:** everything but `sources/`, `cache/` and `target-build/`, for
-  `analyse.py` and `check_scale.py` on the dev host.
+  `analyse.py` and `check_scale.py` on the dev host, plus the staged queries in
+  `cache/kermit/benchmarks/*/benchmark.yml`, from which `analyse.py` splits the cells by query
+  shape (acyclic or cyclic); without them it lists those queries' shapes as unknown:
+
+      rsync -a --exclude sources/ --exclude target-build/ --include 'cache/' \
+        --include 'cache/kermit/' --include 'cache/kermit/benchmarks/' \
+        --include 'cache/kermit/benchmarks/*/' --include 'cache/kermit/benchmarks/*/benchmark.yml' \
+        --exclude 'cache/**' <node>:<run dir>/ <dev host run dir>/
 
 ## The pilot on the node (2026-12-08)
 
