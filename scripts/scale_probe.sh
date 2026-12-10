@@ -25,7 +25,12 @@ for b in "$@"; do
         *) PROBE_TIMEOUT=900 ;;
     esac
     export PROBE_TIMEOUT
-    for c in tree column hash index duckdb; do OUT=$OUT probe "$b-pre" $c cost-based; done
+    for c in tree column hash index; do OUT=$OUT probe "$b-pre" $c cost-based; done
+    # DuckDB's 8 GB default spilled at H2O 1e9 (the pilot, KERMI-1), so the scale probes raise
+    # it. 320 GB (298 GiB) fits under socket 0's memory binding (384 GiB; every stage but
+    # H2O 1e9 binds there) beside kermit's loaded relations (about 64 GiB at H2O 1e9), and
+    # stays above kermit's largest structure at scale (HashTrie, 236 GB). The tiers keep 8 GB.
+    OUT=$OUT probe "$b-pre" duckdb cost-based default "--engine-memory-limit 320GB"
 done
 echo "END scale probes $(date -Is) status=$status"
 exit $status

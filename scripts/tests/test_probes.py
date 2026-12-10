@@ -313,3 +313,42 @@ def test_the_all_levels_guard_reads_the_pilots_default_hash_rows(tmp_path):
     assert [p.arm for p in reading] == ["all-levels"]
     assert prescreen_minutes(2, tmp_path) == round(
         (len(tier2) * PROBE_START_S + 600.0 * len(reading)) / 60, 1)
+
+
+def test_scale_probes_raise_duckdbs_memory_limit_only():
+    """DuckDB's 8 GB default made it spill at H2O 1e9 (KERMI-1 pilot): the scale probes give
+    it 320 GB, which fits under socket 0's memory binding beside kermit's loaded relations.
+    The four kermit cells take no such flag (kermit refuses it without a DuckDB engine)."""
+    text = (SCRIPTS / "scale_probe.sh").read_text()
+    lines = [line for line in text.splitlines() if "probe \"$b-pre\"" in line]
+    duckdb = [line for line in lines if " duckdb " in line]
+    assert len(duckdb) == 1 and '"--engine-memory-limit 320GB"' in duckdb[0], lines
+    others = [line for line in lines if line not in duckdb]
+    assert others and all("--engine-memory-limit" not in line for line in others), lines
+    assert all("duckdb" not in line.split("do", 1)[0] for line in others), lines
+
+
+def test_youtube_stages_triangle_and_clique4(monkeypatch, tmp_path):
+    """YouTube's path3 and cycle4 only time out at scale (the pilot), so the scale stage keeps
+    triangle and clique4 (sweep.YOUTUBE_QUERIES), with their expected counts. It filters on the
+    stage side, so data already generated with four queries still stages."""
+    import stage
+    from sweep import YOUTUBE_QUERIES
+    assert YOUTUBE_QUERIES == ("triangle", "clique4")
+    src = tmp_path / "snap-com-youtube-pilot"
+    src.mkdir()
+    (src / "meta.json").write_text("{}")
+    queries = [{"name": n, "description": n, "query": f"Q(X) :- e(X, Y). % {n}",
+                "expected": i + 1} for i, n in enumerate(("triangle", "path3", "cycle4", "clique4"))]
+    (src / "benchmark.yml").write_text(json.dumps(
+        {"name": "snap-com-youtube", "relations": [{"name": "e"}], "queries": queries}))
+    written = []
+    monkeypatch.setattr(stage, "scale_benches", lambda: [("snapyt", "sw-snap-youtube", src)])
+    monkeypatch.setattr(stage, "calib_query", lambda qs, files: {"name": "calib", "query": "c"})
+    monkeypatch.setattr(stage, "write_bench", lambda name, rels, qs, *a, **k: written.append((name, qs)))
+    monkeypatch.setattr(sys, "argv", ["stage.py", "scale"])
+    assert stage.main() == 0
+    [(name, qs)] = written
+    assert name == "sw-snap-youtube-pre"
+    assert [(q["name"], q.get("expected")) for q in qs] == [
+        ("calib", None), ("triangle", 1), ("clique4", 4)]

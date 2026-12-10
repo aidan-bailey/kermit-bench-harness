@@ -423,6 +423,16 @@ No `PILOT` marker. Then, in `T`:
     correspond to the new default hash cell, and its `default` hash rows to the `all-levels`
     guard, which the tier gate's estimate reads through `sweep.PILOT_ARMS`. The hash cell's
     other arms now run under `keys` too.
+  - **DuckDB at 320 GB in the scale stages.** kermit's DuckDB `memory_limit` is now a flag
+    (`--engine-memory-limit`, default 8 GB, recorded as `engine_memory_limit`). At H2O 1e9
+    every kermit cell scaled about 10x for 10x the rows while DuckDB's join grew 13-71x: it
+    spilled. `scale_probe.sh` gives the DuckDB probe `--engine-memory-limit 320GB` (298 GiB,
+    under socket 0's 384 GiB binding beside kermit's loaded relations, about 64 GiB at H2O
+    1e9); the four kermit cells and the tiers keep the default.
+    `test_scale_probes_raise_duckdbs_memory_limit_only`.
+  - **YouTube keeps triangle and clique4** (`sweep.YOUTUBE_QUERIES`): path3 and cycle4 only
+    timed out at YouTube's size. `stage.py` drops them when it stages the scale benchmark, so
+    data generated with all four still stages. `test_youtube_stages_triangle_and_clique4`.
 
 ## Expected cost
 

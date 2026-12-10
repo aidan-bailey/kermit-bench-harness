@@ -212,6 +212,10 @@ RMAT_TIMEOUT_S = 900.0
 #   build, so it measures the build, the space and the peak RSS at scale 24 without a join
 #   that would run for hours, and its count (every row) is exact. Graph500 last and optional:
 #   its generation is oracle-bound (about 13 h on the dev host).
+# The queries the YouTube scale stage keeps (KERMI-1, 2026-12-10): path3 and cycle4 only time
+# out at YouTube's size (the pilot), so stage.py drops them on the stage side, and data
+# already generated with all four still stages.
+YOUTUBE_QUERIES = ("triangle", "clique4")
 SCALE: dict[str, list[tuple[str, Path | None]]] = {
     "h2o1e8": [("sw-h2o-1e8", GEN / "h2o-100000000-pilot")],
     "snapyt": [("sw-snap-youtube", GEN / "snap-com-youtube-pilot")],

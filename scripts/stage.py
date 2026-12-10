@@ -59,7 +59,7 @@ import yaml  # noqa: E402
 
 from sweep import (BENCH_DIR, CALIB, INDEX, NOWHERE, OPTS, OXFORD_DIR,  # noqa: E402
                    OXFORD_TRUTH, RMAT24_ROWS, RUN, WATDIV_PRELIM, WATDIV_UPSTREAM, WD1000_OUT,
-                   all_benches, opt_bench, scale_benches)
+                   YOUTUBE_QUERIES, all_benches, opt_bench, scale_benches)
 
 ATOM = re.compile(r"([A-Za-z][A-Za-z0-9_]*)\(([^)]*)\)")
 PRELIM_EXCLUDED = (
@@ -239,6 +239,9 @@ def main() -> int:
             relations, queries, files = (wd1000_source() if src is None
                                          else rmat24_source(src) if tag.startswith("rmat24")
                                          else generator_source(src))
+            if tag == "snapyt":  # sweep.YOUTUBE_QUERIES: path3 and cycle4 only time out at scale
+                queries = [q for q in queries if q["name"] in YOUTUBE_QUERIES]
+                assert sorted(q["name"] for q in queries) == sorted(YOUTUBE_QUERIES), (name, queries)
             write_bench(f"{name}-pre", relations, [calib_query(queries, files)] + queries, files,
                         f"pilot scale probe: {files.name} ({tag})", {"variant": "pre", "scale": tag})
         return 0
