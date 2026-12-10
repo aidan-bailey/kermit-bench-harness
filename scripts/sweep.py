@@ -30,6 +30,7 @@ from __future__ import annotations
 import collections
 import json
 import os
+import re
 import sys
 from pathlib import Path
 from typing import NamedTuple
@@ -274,6 +275,18 @@ SAMPLES = 10 if PILOT else 20
 FN_OVERHEAD = 0.6
 
 
+# kermit's note for a `materialize` it skipped (kermit/src/bench/run.rs):
+# `skipped: {bytes} bytes over {materialize_max_bytes}`.
+SKIPPED_MATERIALIZE = re.compile(r"skipped: (\d+) bytes over \d+")
+
+
+def skipped_materialize_bytes(rec: dict) -> int | None:
+    """The bytes a probe's skipped `materialize` would have collected, from its note; None
+    when the record has no such note."""
+    hit = SKIPPED_MATERIALIZE.fullmatch(rec.get("materialize_note") or "")
+    return int(hit.group(1)) if hit else None
+
+
 def query_seconds(rec: dict, metrics: str, lazy: bool = False, n: int = SAMPLES,
                   mutates: bool = False, k: int = 1) -> float:
     """Estimated wall seconds one query adds to a step, from its prescreen record.
@@ -290,12 +303,18 @@ def query_seconds(rec: dict, metrics: str, lazy: bool = False, n: int = SAMPLES,
     - `end-to-end` (one build and K = `k` queries per sample, `--queries-per-build`; the K
       sweep sets it): max(1, B + K t) + max(1.2, n (B + K t));
     - `materialize`: max(1, M) + max(1.2, n M), or 1 + (n + 1)(B + M) on a fresh build per
-      sample when materializing changes the built state (`mutates`: Nemo). A query over
-      `--materialize-max-bytes` records no M and is skipped by the step, so it adds nothing.
+      sample when materializing changes the built state (`mutates`: Nemo). A query the
+      probe skipped records no M: when its bytes (the note, skipped_materialize_bytes) are
+      within MATERIALIZE_MAX_BYTES, the step runs it, so M is estimated at 2t (the pilot,
+      KERMI-1: materialize 1.1-1.3x count, about 2x on H2O and Oxford); a query the sweep's
+      limit still skips adds nothing.
     A side step (`bench probe`) costs I alone.
     """
     b, t, i = rec["build_s"] or 0.0, rec["count_s"] or 0.0, rec["interval_s"]
     m = rec.get("materialize_s")
+    skipped = skipped_materialize_bytes(rec)
+    if m is None and skipped is not None and skipped <= MATERIALIZE_MAX_BYTES:
+        m = 2 * t
     if metrics == "side":
         return i
     s = i + 0.3
