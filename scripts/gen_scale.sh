@@ -56,7 +56,13 @@ for c in "$@"; do
             # input holds the stress-1000 workload alone, beside the data.
             ln -sfn "$U/watdiv-stress-1000" "$(dirname "$nt")/watdiv-stress-1000"
             rm -rf "$out"
-            M "preprocess-$c" uvx --from "$W/src/scripts/watdiv-preprocess" watdiv-preprocess \
+            # The preprocessor's pyarrow wheel needs libstdc++.so.6, which NixOS keeps off the
+            # loader's path outside a dev shell (an ImportError, 2026-12-10). The kermit binary
+            # links one through its RUNPATH, so the preprocessor gets that one's directory.
+            cxx=$(ldd "$K" | awk '/libstdc\+\+\.so/ {print $3}')
+            [ -f "$cxx" ] || { echo "no libstdc++ in ldd $K"; exit 1; }
+            M "preprocess-$c" env LD_LIBRARY_PATH="$(dirname "$cxx")${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+                uvx --from "$W/src/scripts/watdiv-preprocess" watdiv-preprocess \
                 --input "$(dirname "$nt")" --nt-name "$(basename "$nt")" --output "$out" \
                 --base-url "file://$out" || exit 1
             rm -f "$nt"  # the .nt is ~14 GB and the parquet output holds what is needed
