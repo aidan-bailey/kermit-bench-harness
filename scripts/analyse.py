@@ -36,6 +36,13 @@ timed steps; run it niced.
   `build`, `space` and the `e2e` units' `end_to_end` as geomean ratios to TreeTrie over the
   queries all four have, per shape. Pooled, the index cell's wins on acyclic queries and its
   losses on cyclic ones mostly measure a workload's mix of shapes.
+- The four cells per answer (KERMI-1, 2026-12-10): per workload, `iteration` divided by the
+  query's answer rows (the report's `answer_rows`), for the queries with at least
+  `ANSWERS_MIN` answers that all four have, with each query's shape. Shape does not decide
+  the winner on its own: on an answer-heavy cyclic query (Oxford's triangle, whose private
+  variables multiply each triangle's answers) nearly every intermediate row becomes an answer
+  and the binary hash join wins on its cheaper loop per answer, while on a graph triangle its
+  intermediate edge pairs outnumber the answers many times and it loses.
 - the tiers (2026-11-18): steps planned, done and skipped by the deadline per plan part; the
   K sweep (ksweep.json: per pair, K* from the prescreen and from the phases, the measured
   crossover and their ratio, and the pairs where one cell won both phases); WatDiv under
@@ -89,6 +96,7 @@ for bj in (RUN / "criterion").glob("*/*/new/benchmark.json"):
     crit[(b["group_id"], b["function_id"])] = est["median"]["point_estimate"]
 
 vals = collections.defaultdict(list)  # (metric, tag, cell, opt, arm, bench/query) -> [per rep]
+answers = {}  # bench/query -> answer rows (verified, so the same on every cell)
 plans = collections.defaultdict(set)  # (tag, opt, bench/query, V or V') -> plans seen
 schemas = collections.Counter()  # schema_version -> reports and verified probe rows at it
 steps_ok = 0
@@ -107,6 +115,8 @@ for rp in sorted((RUN / "reports").glob("*.json")):
     for r in json.loads(rp.read_text()):
         schemas[r.get("schema_version")] += 1
         q = f"{base_bench(bench).removeprefix('sw-')}/{r['axes']['query']}"
+        if r["axes"].get("answer_rows") is not None:
+            answers[q] = r["axes"]["answer_rows"]
         for g in r["criterion_groups"]:
             v = crit.get((g["group"], g["function"]))
             if v is not None:
@@ -131,6 +141,9 @@ med = {k: statistics.median(v) for k, v in vals.items()}
 reps = {k: len(v) for k, v in vals.items()}
 # A build mode's base unit: the arm whose contents and capacities it must reproduce.
 BUILD_MODE_BASE = {"p8": "default", "inc": "default", "r8": "default", "ps8": "rt"}
+# Below this many answers a query's time per answer is mostly the join's fixed costs (setup,
+# probes that find nothing), so the per-answer table leaves it out.
+ANSWERS_MIN = 100_000
 
 
 def gm(xs):
@@ -304,6 +317,21 @@ for tag in tags:
         if unknown:
             print(f"  shape unknown (no staged benchmark.yml; bring back cache/kermit/benchmarks/*/benchmark.yml): "
                   f"{len(unknown)} q" + listed(unknown))
+    # The four cells per answer (ANSWERS_MIN): what a cell pays per answer it finds, which
+    # explains the queries where shape alone gets the winner wrong.
+    qs = [q for q in shared("iteration", tag, [(c, "cost-based", "default") for c in four])
+          if answers.get(q, 0) >= ANSWERS_MIN]
+    if qs:
+        per = {q: {c: med[("iteration", tag, c, "cost-based", "default", q)] / answers[q] for c in four} for q in qs}
+        print(f"\n=== {tag}: iteration per answer (ns), cost-based, default layouts; queries with at least "
+              f"{ANSWERS_MIN:,} answers that all four have")
+        for q in qs:
+            print(f"  {q:34} {shapes.get(q, '?'):8} {answers[q]:>14,}  "
+                  + "  ".join(f"{c} {per[q][c]:7.1f}" for c in four) + f"   least: {min(four, key=per[q].get)}")
+        for shape in ("acyclic", "cyclic"):
+            sq = [q for q in qs if shapes.get(q) == shape]
+            if sq:
+                print(f"  {shape:8} geomean ({len(sq)} q)  " + "  ".join(f"{c} {gm([per[q][c] for q in sq]):7.1f}" for c in four))
     # The units with lazy expansion and the paper's ablation measure `end_to_end` too
     # (sweep.E2E_GUARDS), against the engine phase's `e2e` unit on their cell: the default
     # Layouts, the same metric, cost-based, once.
