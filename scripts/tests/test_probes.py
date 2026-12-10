@@ -98,6 +98,35 @@ def test_prescreen_minutes(tmp_path, capsys):
     assert "have no pilot rows" in capsys.readouterr().err
 
 
+def test_a_pilot_row_skipped_after_another_cells_timeout_counts_at_the_watchdog(tmp_path):
+    """The pilot skipped a query on one cell when another cell timed out on it; the thesis
+    prescreen runs every cell on its own watchdog (KERMI-1), so the tier gate counts such a
+    row as a timeout, not as nothing."""
+    rows = [{"label": "pre", "bench": "sw-wd-pre", "cell": "tree", "optimiser": "cost-based",
+             "arm": "seek-linear", "query": "q1", "status": "skipped", "mode": "skip"}]
+    (tmp_path / "probe.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    assert prescreen_minutes(3, tmp_path) == round(
+        (len(probes(3)) * PROBE_START_S + QUERY_TIMEOUT_S) / 60, 1)
+
+
+def test_a_materialize_the_pilot_skipped_counts_one_build_one_count_and_twice_the_count(tmp_path):
+    """The pilot's 4 GiB limit skipped some materializes that the thesis's MATERIALIZE_MAX_BYTES
+    runs; such a row's interval ends at the skip line (0.0 beside a long count), so the tier
+    gate counts the probe the thesis runs: B + t + 2t (the spec's M = 2t). A row the thesis
+    limit still skips keeps its interval."""
+    from sweep import MATERIALIZE_MAX_BYTES
+    key = {"label": "pre", "bench": "sw-wd-pre", "cell": "tree", "optimiser": "cost-based",
+           "arm": "seek-linear", "status": "verified", "interval_s": 0.0, "materialize_s": None}
+    rows = [{**key, "query": "q1", "build_s": 4.0, "count_s": 100.0,
+             "materialize_note": "skipped: 4396851328 bytes over 4294967296"},
+            {**key, "query": "q2", "build_s": 4.0, "count_s": 100.0,
+             "materialize_note": f"skipped: {MATERIALIZE_MAX_BYTES + 1} bytes over "
+                                 f"{MATERIALIZE_MAX_BYTES}"}]
+    (tmp_path / "probe.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    assert prescreen_minutes(3, tmp_path) == round(
+        (len(probes(3)) * PROBE_START_S + 4.0 + 3 * 100.0) / 60, 1)
+
+
 def test_each_guard_lands_in_its_arms_tier():
     """A guard probe's tier is the tier of the make_plan.py arm it guards (make_plan.GUARD):
     a wrong unit arm in `probes` keeps the tiers disjoint, so only this catches it."""

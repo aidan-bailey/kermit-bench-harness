@@ -524,10 +524,25 @@ PILOT_ARMS: dict[tuple[str, str], str] = {
 }
 
 
+def pilot_row_seconds(r: dict, watchdog: float) -> float:
+    """One pilot prescreen row's share of the thesis prescreen: its describe interval, or with
+    none the watchdog for a query that timed out, was killed, or was skipped because another
+    cell timed out on it (the thesis prescreen runs every cell on its own watchdog, KERMI-1).
+    A materialize the pilot's limit skipped but MATERIALIZE_MAX_BYTES runs counts one build,
+    one count and M = 2t (query_seconds' estimate), since that row's interval ends at the skip
+    line and holds neither."""
+    i = r.get("interval_s")
+    if i is None:
+        return watchdog if r["status"] in ("timeout", "killed", "skipped") else 0.0
+    skipped = skipped_materialize_bytes(r)
+    if skipped is not None and skipped <= MATERIALIZE_MAX_BYTES:
+        return max(i, (r.get("build_s") or 0.0) + 3 * (r.get("count_s") or 0.0))
+    return i
+
+
 def prescreen_minutes(tier: int, pilot: Path = PILOT_PRESCREEN) -> float:
     """Tier `tier`'s prescreen in minutes, from the pilot's rows for the same probes (under the
-    pilot's name for the configuration, PILOT_ARMS): each
-    query's describe interval, the watchdog for one that timed out or was killed, and
+    pilot's name for the configuration, PILOT_ARMS): each query's pilot_row_seconds, and
     PROBE_START_S per probe. 0.0 when there are no pilot rows (the pilot itself); probes
     without rows count PROBE_START_S each and are reported on stderr."""
     rows = collections.defaultdict(list)
@@ -546,10 +561,7 @@ def prescreen_minutes(tier: int, pilot: Path = PILOT_PRESCREEN) -> float:
         watchdog = watchdog_s(p.bench)
         got = rows.get((p.bench, p.cell, p.opt, PILOT_ARMS.get((p.cell, p.arm), p.arm)), [])
         unmatched += not got
-        s += PROBE_START_S + sum(
-            r["interval_s"] if r.get("interval_s") is not None
-            else watchdog if r["status"] in ("timeout", "killed") else 0.0
-            for r in got)
+        s += PROBE_START_S + sum(pilot_row_seconds(r, watchdog) for r in got)
     if unmatched:
         print(f"prescreen-minutes: {unmatched} of tier {tier}'s probes have no pilot rows "
               f"(counted at {PROBE_START_S:.0f} s each)", file=sys.stderr)

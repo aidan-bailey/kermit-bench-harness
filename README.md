@@ -303,9 +303,9 @@ No `PILOT` marker. Then, in `T`:
    40cdc84, and the watchdog (`QUERY_TIMEOUT_S` 750 s) and the materialize limit
    (`MATERIALIZE_MAX_BYTES` 64 GiB) came after ("What changed", 2026-12-08). Pull the public
    repository over https (`origin` is an ssh URL the node may hold no key for), or rsync both
-   from the dev host. The tier gate then estimates `T`'s `materialize` probes low: in the
-   pilot, a query over 4 GiB recorded no materialize time, and in `T` it runs in full up to
-   64 GiB. Allow for that in `DEADLINE`.
+   from the dev host. In the pilot a query over 4 GiB recorded no materialize time, and in
+   `T` it runs in full up to 64 GiB; the tier gate counts such a probe as one build, one
+   count and twice the count (`sweep.pilot_row_seconds`), an estimate, not a measurement.
 1. `sweep.PAPER_THREADS` is 16, set from the pilot's thread curve (2026-12-10, KERMI-1). Its
    guards are `paper16`, `paper16-le` and `paper16-le-sp`; the tier gate reads the pilot's
    rows under `paper8`, `paper8-le` and `paper8-le-sp` for them through `sweep.PILOT_ARMS`
@@ -408,7 +408,9 @@ No `PILOT` marker. Then, in `T`:
     what it has already recorded. The rule (2026-10-25) hid results: ColumnTrie was fastest on
     queries TreeTrie timed out on, and HashTrie `incremental` was never measured after
     ColumnTrie `incremental` timed out. Such cells now run to their own watchdog, which costs
-    prescreen time. `test_a_cell_runs_queries_another_cell_timed_out_on`.
+    prescreen time: the tier gate counts the pilot's 31 `skipped` rows at the watchdog
+    (`sweep.pilot_row_seconds`). `test_a_cell_runs_queries_another_cell_timed_out_on`,
+    `test_a_pilot_row_skipped_after_another_cells_timeout_counts_at_the_watchdog`.
   - **Every HashTrie cell states its levels.** kermit's `--ds-layout-levels` default became
     `keys` (KERMI-1), so the hash cell passes `--ds-layout-levels keys` itself
     (`sweep.HASH_LEVELS`, `sweep.cell_args`) and no row depends on kermit's default; an arm
@@ -447,9 +449,14 @@ No `PILOT` marker. Then, in `T`:
     for it, though the sweep's 64 GiB limit runs it. When the skip note's bytes
     (`sweep.skipped_materialize_bytes`) fit `MATERIALIZE_MAX_BYTES`, M is estimated at twice
     the count time (the pilot: materialize 1.1-1.3x count, about 2x on H2O and Oxford); a
-    query the sweep's limit still skips adds nothing. This is the timed plan's estimate; the
-    tier gate's prescreen estimate (setup step 0) is unchanged.
-    `test_a_materialize_the_probes_limit_skipped_is_estimated_at_twice_the_count`.
+    query the sweep's limit still skips adds nothing. The thesis prescreen probes at the
+    sweep's own limit, so in the timed plan this fires only on rows from a lower one; the
+    tier gate applies the same M to the pilot's 4 GiB rows (`sweep.pilot_row_seconds`: B + t
+    + 2t, since such a row's interval ends at the skip line and reads 0). With the skipped
+    rows above, this raised the gate's estimate from the pilot's rows from 423, 361 and 163
+    minutes to 624, 374 and 296 for tiers 1, 2 and 3.
+    `test_a_materialize_the_probes_limit_skipped_is_estimated_at_twice_the_count`,
+    `test_a_materialize_the_pilot_skipped_counts_one_build_one_count_and_twice_the_count`.
 
 ## Expected cost
 
