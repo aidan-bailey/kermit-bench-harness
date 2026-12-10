@@ -430,6 +430,18 @@ No `PILOT` marker. Then, in `T`:
   - **YouTube keeps triangle and clique4** (`sweep.YOUTUBE_QUERIES`): path3 and cycle4 only
     timed out at YouTube's size. `stage.py` drops them when it stages the scale benchmark, so
     data generated with all four still stages. `test_youtube_stages_triangle_and_clique4`.
+  - **`PAPER_THREADS = 16`** (the user's choice among the pilot's thread curve: presized:16
+    13.6 s, presized:4 on one socket 17.5 s, presized:8 across both 20.5 s). The paper unit
+    is `pp16` and runs on every logical CPU of both sockets with interleaved memory
+    (placement `all`); the H2O build arms keep their own counts (`p8`, `ps8`, `r8`). The tier
+    gate reads the pilot's `paper8*` rows for the `paper16*` guards (`sweep.PILOT_ARMS`).
+    `test_the_paper_config_builds_on_sixteen_threads`,
+    `test_the_paper_guards_read_the_pilots_eight_thread_rows`.
+  - **Caches in the run dir.** `lib.sh` (so every script that runs `uv run`) and
+    `gen_scale.sh` export `UV_CACHE_DIR=$W/cache/uv`, and `build.sh` exports
+    `CARGO_HOME=$W/cache/cargo`, seeded once from `~/.cargo`'s registry and git checkouts
+    (copied; the user kept `~/.cargo` on the node for this), so nothing new lands in the
+    node's home. `test_every_uv_and_cargo_call_keeps_its_cache_in_the_run_dir`.
 
 ## Expected cost
 
