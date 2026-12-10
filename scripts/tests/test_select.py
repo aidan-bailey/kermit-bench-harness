@@ -28,7 +28,7 @@ def sets():
 def test_adding_a_later_tiers_sets_changes_nothing_frozen():
     old, new = sets(), sets()
     new["wd"]["benches"]["sw-wd"]["engines"]["duckdb"] = own(["q1"])  # tier 2's engine
-    new["wd"]["arms"]["sw-wd|hash|keys"] = {"keep": True}            # tier 2's arm
+    new["wd"]["arms"]["sw-wd|hash|all-levels"] = {"keep": True}      # tier 2's arm
     new["lubm"]["benches"]["sw-lubm"] = bench(["q7"])                  # an unreached bench
     new["lubm"]["benches"]["sw-lubm"]["cells"] = ["tree", "column"]
     assert frozen_changes(old, new) == []

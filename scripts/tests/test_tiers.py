@@ -37,7 +37,7 @@ CASES = [
     *[(t, "duckdb", "default", 1, 2) for t in T1],
     ("rmat", "hash", LE, 1, 2),
     ("rmat", "hash", LE_SP, 2, 2),
-    *[(t, "hash", "ky", 1, 2) for t in (*T1, "lubm", "snap")],
+    *[(t, "hash", "al", 1, 2) for t in (*T1, "lubm", "snap")],
     ("h2o", "tree", "p8", 1, 2),
     ("h2o", "hash", "p8", 1, 2),
     ("h2o", "hash", "ps8", 1, 2),
@@ -51,7 +51,7 @@ CASES = [
         ("h2o", "hash", "a2"), ("h2o", "hash", "pr"), ("h2o", "hash", "lz"), ("h2o", "hash", "fx"))],
     ("wd", "tree", "sl", 2, 3),  # WatDiv's arms run in replicates 1-2: tier 3 both times
     *[("ox", c, a, 1, 3) for c, a in (("tree", "default"), (INDEX, "default"), ("hash", "e2e"),
-                                      ("hash", PP8), ("hash", "ky"), ("duckdb", "default"))],
+                                      ("hash", PP8), ("hash", "al"), ("duckdb", "default"))],
     *[(t, "duckdb", "default", 1, 3) for t in ("lubm", "snap")],
     *[("lsqb", c, "default", 1, 3) for c in FOUR],
     ("lsqb", "hash", "e2e", 1, 3),
@@ -63,7 +63,7 @@ def test_unit_tier(tag, cell, arm, rep, tier):
     assert unit_tier(tag, cell, arm, rep) == tier
 
 
-@pytest.mark.parametrize("cell,arm", [("hash", PP8), ("hash", "ky"), ("tree", "mat"),
+@pytest.mark.parametrize("cell,arm", [("hash", PP8), ("hash", "al"), ("tree", "mat"),
                                       ("nemo", "default"), ("duckdb", "default")])
 def test_lsqb_runs_the_four_cells_and_e2e_only(cell, arm):
     assert unit_tier("lsqb", cell, arm) is None
@@ -75,7 +75,7 @@ def test_every_workload_has_a_tier():
 
 def test_k_arms():
     assert is_k_arm("k1") and is_k_arm("k256")
-    assert not is_k_arm("ky") and not is_k_arm("k") and not is_k_arm("default")
+    assert not is_k_arm("ky") and not is_k_arm("al") and not is_k_arm("k") and not is_k_arm("default")
 
 
 def test_every_arm_make_plan_plans_has_its_tier():
@@ -88,12 +88,12 @@ def test_every_arm_make_plan_plans_has_its_tier():
 
     for tag in ("wd", "lubm"):
         assert tiers(tag, make_plan.ITER_ARMS) == {
-            (c, a): 2 if a == "ky" else 3 for c, a, _ in make_plan.ITER_ARMS}
+            (c, a): 2 if a == "al" else 3 for c, a, _ in make_plan.ITER_ARMS}
     assert tiers("h2o", make_plan.H2O_ARMS) == {
-        (c, a): 2 if a in ("ky", "p8", "ps8") else 3 for c, a, _ in make_plan.H2O_ARMS}
+        (c, a): 2 if a in ("al", "p8", "ps8") else 3 for c, a, _ in make_plan.H2O_ARMS}
     for tag in ("snap", "job", "rmat"):
-        assert tiers(tag, make_plan.KEYS_ARMS) == {("hash", "ky"): 2}
-    assert tiers("ox", make_plan.KEYS_ARMS) == {("hash", "ky"): 3}
+        assert tiers(tag, make_plan.LEVELS_ARMS) == {("hash", "al"): 2}
+    assert tiers("ox", make_plan.LEVELS_ARMS) == {("hash", "al"): 3}
     assert tiers("rmat", make_plan.PAPER_ABLATION_ARMS) == {
         ("hash", a): 2 for _, a, _ in make_plan.PAPER_ABLATION_ARMS}
     for tag in make_plan.TAGS:

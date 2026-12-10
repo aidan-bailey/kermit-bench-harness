@@ -44,7 +44,7 @@ def reference():
                 (b, "hash", "cost-based", "pruning-on", "--ds-layout-pruning on"),
                 (b, "hash", "cost-based", "lazy", "--ds-layout-expansion lazy"),
                 (b, "hash", "cost-based", "fxhash", "--ds-layout-hasher fxhash")]
-    ref += [(f"{n}-pre", "hash", "cost-based", "keys", "--ds-layout-levels keys") for n in every]
+    ref += [(f"{n}-pre", "hash", "cost-based", "all-levels", "--ds-layout-levels all") for n in every]
     ref += [(f"{n}-pre", "hash", "cost-based", PAPER[1], PAPER[2]) for n in every]
     for _, g, f in PAPER_ABLATION:
         ref += [(f"{n}-pre", "hash", "cost-based", g, f) for n in names["rmat"]]
@@ -224,3 +224,92 @@ def test_a_cell_runs_queries_another_cell_timed_out_on(monkeypatch, tmp_path):
     assert seen == [None], "one invocation over the whole benchmark, q1 included"
     rows = [json.loads(line) for line in out.read_text().splitlines()]
     assert not [r for r in rows if r["cell"] == "hash"], "no skipped row for the hash cell"
+
+
+
+def test_the_hash_cell_defaults_to_keys():
+    """Every HashTrie cell states its levels (KERMI-1, 2026-12-10): `keys`, kermit's default
+    since then, so that no thesis row depends on kermit's default."""
+    from sweep import CELL_ARGS, HASH_LEVELS, cell_args
+    assert HASH_LEVELS == ["--ds-layout-levels", "keys"]
+    assert cell_args("hash", []) == [*CELL_ARGS["hash"], *HASH_LEVELS]
+    assert cell_args("hash", ["--ds-layout-pruning", "on"])[-2:] == HASH_LEVELS
+
+
+def test_an_arms_levels_replace_the_cells():
+    """clap refuses a repeated flag, so an arm's own `--ds-layout-levels` replaces the cell's:
+    the `al` arm runs `all`, and the paper unit, which states `keys` itself, carries it once."""
+    from sweep import PAPER, cell_args
+    assert cell_args("hash", ["--ds-layout-levels", "all"]) == ["-i", "hash-trie", "-a", "hash-triejoin"]
+    flags = PAPER[2].split()
+    assert [*cell_args("hash", flags), *flags].count("--ds-layout-levels") == 1
+
+
+def test_only_the_hash_cell_carries_levels():
+    from sweep import CELL_ARGS, cell_args
+    for cell in CELL_ARGS:
+        if cell != "hash":
+            assert cell_args(cell, []) == CELL_ARGS[cell], cell
+
+
+def test_cell_args_subcommand():
+    """run_bench.sh reads a step's cell arguments from `sweep.py cell-args CELL [FLAG ...]`."""
+    import subprocess
+    script = str(SCRIPTS / "sweep.py")
+
+    def cell_args(*args):
+        return subprocess.run([sys.executable, script, "cell-args", *args], capture_output=True,
+                              text=True, check=True).stdout.strip()
+
+    assert cell_args("hash", "--ds-layout-levels", "all") == "-i hash-trie -a hash-triejoin"
+    assert cell_args("hash") == "-i hash-trie -a hash-triejoin --ds-layout-levels keys"
+    assert cell_args("duckdb", "--materialize") == "--engine duckdb --engine-threads 1"
+
+
+def test_run_bench_takes_its_cell_args_from_sweep():
+    """One table of cell arguments, sweep.CELL_ARGS: run_bench.sh's copy is gone."""
+    run = (SCRIPTS / "run_bench.sh").read_text()
+    assert "sweep.py cell-args" in run
+    assert "declare -A CELL_ARGS" not in run
+
+
+def test_probe_passes_the_cells_levels(monkeypatch, tmp_path):
+    """`bench probe` gets the hash cell's `keys`, unless the arm states its own levels."""
+    import probe
+    seen = []
+
+    class Stop(Exception):
+        pass
+
+    def fake_popen(cmd, **_kw):
+        seen.append(cmd)
+        raise Stop
+
+    monkeypatch.setattr(probe.subprocess, "Popen", fake_popen)
+    for flags in ([], ["--ds-layout-levels", "all"]):
+        try:
+            probe.invoke("kermit", "sw-wd-pre", "hash", "cost-based", flags, None, 1.0,
+                         tmp_path / "report.json")
+        except Stop:
+            pass
+    default, al = seen
+    assert default[default.index("--ds-layout-levels") + 1] == "keys"
+    assert al.count("--ds-layout-levels") == 1 and al[al.index("--ds-layout-levels") + 1] == "all"
+
+
+def test_the_all_levels_guard_reads_the_pilots_default_hash_rows(tmp_path):
+    """The pilot's hash cell ran `all` levels as its default, which is what the `all-levels`
+    guard runs now (the hash cell's default became `keys`, 2026-12-10), so the tier gate's
+    estimate reads the guard from the pilot's `default` hash rows (sweep.PILOT_ARMS) rather
+    than counting it at PROBE_START_S."""
+    from sweep import PILOT_ARMS
+    assert PILOT_ARMS[("hash", "all-levels")] == "default"
+    rows = [{"label": "pre", "bench": "sw-wd-pre", "cell": "hash", "optimiser": "cost-based",
+             "arm": "default", "query": "q1", "status": "verified", "interval_s": 600.0}]
+    (tmp_path / "probe.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    tier2 = probes(2)
+    reading = [p for p in tier2 if (p.bench, p.cell, p.opt) == ("sw-wd-pre", "hash", "cost-based")
+               and PILOT_ARMS.get((p.cell, p.arm), p.arm) == "default"]
+    assert [p.arm for p in reading] == ["all-levels"]
+    assert prescreen_minutes(2, tmp_path) == round(
+        (len(tier2) * PROBE_START_S + 600.0 * len(reading)) / 60, 1)

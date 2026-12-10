@@ -35,9 +35,9 @@ with Criterion 20 samples / 1 s / 1 s for the time metrics, and `--verify`.
   - WatDiv's (replicates 1-2) and LUBM's iteration arms: seek, HashTrie Layouts, sizing,
     presized;
   - H2O's build-mode and Layout arms;
-  - on every workload, the `keys` arm (KEYS: HashTrie `--ds-layout-levels keys`, #116,
-    levels for the join keys only), at that workload's arm replicates. SNAP and JOB have
-    no other arm.
+  - on every workload, the `al` arm (ALL_LEVELS: HashTrie `--ds-layout-levels all`, a level
+    per column, against the hash cell's `keys` default, #116), at that workload's arm
+    replicates. SNAP and JOB have no other arm.
 - The paper unit (sweep.PAPER, the user, 2026-11-17: the closest-to-paper HashTrie
   configuration, `pp8`): under cost-based, on every workload, in every replicate its
   workload runs (not only the arm replicates), as one more unit in the rotation. On R-MAT
@@ -107,9 +107,10 @@ from sweep import (CALIB, E2E_GUARDS, ENGINES, INDEX, K_STEP_MAX_MIN, KERMIT_ENG
 
 RT = "--ds-config root-capacity=tuples"
 A2 = "--ds-config root-capacity=tuples,child-capacity=tuples,load-factor=0.8"
-# #116's join-key levels (the user, 2026-11-02: on every workload). It is guarded on every
-# benchmark, which also checks its answers before anything is timed.
-KEYS = ("hash", "ky", "--ds-layout-levels keys")
+# #116's trie levels (the user, 2026-11-02: on every workload). The hash cell runs `keys`
+# (sweep.HASH_LEVELS, since 2026-12-10, KERMI-1), so the arm is `all`, a level per column. It
+# is guarded on every benchmark, which also checks its answers before anything is timed.
+ALL_LEVELS = ("hash", "al", "--ds-layout-levels all")
 ITER_ARMS = [  # WatDiv and LUBM, cost-based
     ("tree", "sl", "--ds-layout-seek linear"),
     ("tree", "sb", "--ds-layout-seek binary"),
@@ -121,7 +122,7 @@ ITER_ARMS = [  # WatDiv and LUBM, cost-based
     ("hash", "rt", RT),
     ("hash", "ps8", f"{RT} --ds-build hash-trie=presized:8"),
     ("hash", "a2", A2),
-    KEYS,
+    ALL_LEVELS,
 ]
 H2O_ARMS = [  # build modes and HashTrie Layouts, cost-based
     ("tree", "p8", "--ds-build tree-trie=parallel:8"),
@@ -135,9 +136,9 @@ H2O_ARMS = [  # build modes and HashTrie Layouts, cost-based
     ("hash", "pr", "--ds-layout-pruning on"),
     ("hash", "lz", "--ds-layout-expansion lazy"),
     ("hash", "fx", "--ds-layout-hasher fxhash"),
-    KEYS,
+    ALL_LEVELS,
 ]
-KEYS_ARMS = [KEYS]  # SNAP, JOB, Oxford and R-MAT
+LEVELS_ARMS = [ALL_LEVELS]  # SNAP, JOB, Oxford and R-MAT
 # The paper unit on every workload, in every replicate; its ablation on R-MAT (sweep.PAPER,
 # the user, 2026-11-17).
 PAPER_UNIT = ("hash", PAPER[0], PAPER[2])
@@ -146,7 +147,7 @@ PAPER_ABLATION_ARMS = [("hash", arm, flags) for arm, _, flags in PAPER_ABLATION]
 GUARD = {("sl", "tree"): "seek-linear", ("sl", "column"): "seek-linear",
          "p8": "parallel8", "inc": "incremental", "r8": "radix8", "rt": "root-tuples",
          "ps8": "presized8", "a2": "alg2", "pr": "pruning-on", "lz": "lazy", "fx": "fxhash",
-         "ky": "keys", "mat": "materialize",
+         "al": "all-levels", "mat": "materialize",
          **{arm: guard for arm, guard, _ in (PAPER, *PAPER_ABLATION)}}
 
 
@@ -302,7 +303,7 @@ def main() -> int:
                         if tag == "h2o":
                             units += H2O_ARMS
                         if tag in ("snap", "job", "ox", "rmat"):
-                            units += KEYS_ARMS
+                            units += LEVELS_ARMS
                         units.append(PAPER_UNIT)  # every workload, every replicate it runs
                         if tag == "rmat":
                             units += PAPER_ABLATION_ARMS

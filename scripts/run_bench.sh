@@ -46,14 +46,6 @@ MAT_MAX=$($PY -c "import sys; sys.path.insert(0, 'scripts'); from sweep import M
 [[ $MAT_MAX =~ ^[0-9]+$ ]] || { echo "run_bench.sh: cannot read MATERIALIZE_MAX_BYTES from sweep.py"; echo "RUN_EXIT=1"; exit 1; }
 
 phases=" $* "
-declare -A CELL_ARGS=(
-    [tree]="-i tree-trie -a leapfrog-triejoin"
-    [column]="-i column-trie -a leapfrog-triejoin"
-    [hash]="-i hash-trie -a hash-triejoin"
-    [index]="-i hash-index -a binary-hash-join"   # sweep.py INDEX
-    [duckdb]="--engine duckdb --engine-threads 1"  # sweep.py ENGINES
-    [nemo]="--engine nemo"
-)
 PLAN=${PLAN:-plan.tsv}
 # CRIT_SAMPLES, not SAMPLES: lib.sh's SAMPLES is the host-samples file contention_during reads.
 CRIT_SAMPLES=$(python3 -I -c "import sys; sys.path.insert(0, '$W/scripts'); from sweep import SAMPLES; print(SAMPLES)")
@@ -78,6 +70,10 @@ while IFS=$'\t' read -r id phase bench query cell opt metrics rep arm flags est_
     qargs=(); [ "$query" = "-" ] || qargs=(-q "$query")
     extra=(); [ "$flags" = "-" ] || read -r -a extra <<< "$flags"
     read -r -a mlist <<< "$metrics"
+    # The cell's arguments, from sweep.cell_args (one table; the hash cell adds its `keys`
+    # levels unless the arm states its own).
+    read -r -a cargs <<< "$($PY scripts/sweep.py cell-args "$cell" "${extra[@]}")"
+    [ "${#cargs[@]}" -gt 0 ] || { echo "run_bench.sh: no cell arguments for $id (cell $cell)"; echo "RUN_EXIT=1"; exit 1; }
     limit=$(awk -v e="$est_min" 'BEGIN {printf "%d", 4 * e * 60 + 600}')
     place=$(placement_for "$flags" "$bench")
     for attempt in $(seq "$MAX_ATTEMPTS"); do
@@ -101,10 +97,9 @@ while IFS=$'\t' read -r id phase bench query cell opt metrics rep arm flags est_
                 --label "side-r$rep-a$attempt" --arm "$arm" --arm-flags="${extra[*]}" \
                 >> "$log" 2>&1 < /dev/null
         else
-            # shellcheck disable=SC2086  # CELL_ARGS is a flag list, split on purpose
             timeout -k 30 "$limit" scripts/pin.sh "$place" "$K" bench "${CRIT[@]}" --name "s${id%%-*}" \
                 --report-json "reports/$id.json" \
-                run "$bench" "${qargs[@]}" ${CELL_ARGS[$cell]} --optimiser "$opt" \
+                run "$bench" "${qargs[@]}" "${cargs[@]}" --optimiser "$opt" \
                 --materialize-max-bytes "$MAT_MAX" "${extra[@]}" -m "${mlist[@]}" --verify >> "$log" 2>&1 < /dev/null
         fi
         rc=$?

@@ -49,7 +49,7 @@ Two sweeps: this pilot, then the thesis sweep. The user's decisions:
    are drawn from the shared ones by the same test. Its prescreen watchdog is 900 s instead
    of 300 s (`sweep.RMAT_TIMEOUT_S`), so `clique4` of `rmat-graph500-s14` (131-209 s per
    cell on the dev host) survives the node's slower cores. 3 replicates in the thesis sweep
-   (`make_plan.py` `REPS`), with the `keys` arm, and since 2026-11-17 the paper unit and
+   (`make_plan.py` `REPS`), with the levels arm (`al` since 2026-12-10), and since 2026-11-17 the paper unit and
    the paper's ablation (item 6).
 4. **Reporting:** the pilot's probe results (verified single runs) may appear in the thesis
    as a **preliminary** appendix, labelled as pilot data. Its Criterion numbers (one
@@ -87,7 +87,7 @@ tier complete:
   orders) and `triangle`; the `e2e` unit; the K sweep; the paper unit `pp8`; Nemo and the
   `mat` units on R-MAT, WatDiv and H2O; replicate 1.
 - **Tier 2:** replicates 2-3 of R-MAT and WatDiv; DuckDB on the tier-1 workloads; Nemo on
-  JOB; the paper's ablation; `keys` everywhere; H2O's `p8` and `ps8` (the paper unit's build
+  JOB; the paper's ablation; the `al` arm (`all` levels) everywhere; H2O's `p8` and `ps8` (the paper unit's build
   comparators); LUBM and SNAP; the H2O 1e8 and R-MAT scale-24 probes and the thread curve;
   WatDiv under `cardinality` (single runs, `prescreen/cardinality.jsonl`).
 - **Tier 3:** the single-setting arms; Oxford; the engines on LUBM, SNAP and Oxford; LSQB
@@ -364,7 +364,7 @@ No `PILOT` marker. Then, in `T`:
   sourced for its `probe()`.
 - **The paper unit (2026-11-17, item 6):** `sweep.py` defines it once (`PAPER`,
   `PAPER_ABLATION`, `LAZY_GUARDS`, `E2E_GUARDS`), and every script reads it from there:
-  `prescreen.sh` probes its guards after the `keys` guards (`paper_guards`), `select_queries.py`
+  `prescreen.sh` probes its guards after the levels guards (`all-levels` since 2026-12-10; `paper_guards`), `select_queries.py`
   estimates them with `end-to-end` and lazy's fresh build per sample, `make_plan.py` adds the
   units, and `analyse.py` prints the `end_to_end` and ablation tables. The `lz` arm's
   estimate and its new `end-to-end` follow the same sets, so the old `lz` steps change too.
@@ -412,6 +412,17 @@ No `PILOT` marker. Then, in `T`:
     queries TreeTrie timed out on, and HashTrie `incremental` was never measured after
     ColumnTrie `incremental` timed out. Such cells now run to their own watchdog, which costs
     prescreen time. `test_a_cell_runs_queries_another_cell_timed_out_on`.
+  - **Every HashTrie cell states its levels.** kermit's `--ds-layout-levels` default became
+    `keys` (KERMI-1), so the hash cell passes `--ds-layout-levels keys` itself
+    (`sweep.HASH_LEVELS`, `sweep.cell_args`) and no row depends on kermit's default; an arm
+    that states its own levels (the paper unit, the new arm) replaces it, since clap refuses
+    a repeated flag. `run_bench.sh` reads a step's cell arguments from `sweep.py cell-args`,
+    so its copy of the table is gone. The `ky` arm (`keys`, guard `keys`) became `al`
+    (`--ds-layout-levels all`, guard `all-levels`), tier 2 as before; `analyse.py`'s arm
+    tables then read `all` / `keys`, the reverse of the pilot's. The pilot's `keys`-guard rows
+    correspond to the new default hash cell, and its `default` hash rows to the `all-levels`
+    guard, which the tier gate's estimate reads through `sweep.PILOT_ARMS`. The hash cell's
+    other arms now run under `keys` too.
 
 ## Expected cost
 
@@ -420,7 +431,7 @@ second optimiser pass from the prescreen and the timed plan, so they are now hig
 
 R-MAT adds to every stage. On the dev host its shared cells' single runs over the grid sum to
 about 34 min per optimiser and the binary hash join's to about 25 min plus three timeouts;
-with DuckDB, Nemo, the `keys` arm and the `materialize` guards, its prescreen is several
+with DuckDB, Nemo, the levels arm and the `materialize` guards, its prescreen is several
 hours there, so expect 6-12 h of R-MAT prescreen on the node. Its timed plan is small (at
 most three Criterion queries per benchmark, short by the 10 s rule). The scale-24 candidates
 cost about 10-40 min each to generate (uniform, mild) and up to an hour per probe; Graph500's

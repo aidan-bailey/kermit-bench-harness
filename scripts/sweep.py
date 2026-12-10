@@ -138,6 +138,19 @@ CELL_ARGS = {
     "duckdb": ["--engine", "duckdb", "--engine-threads", "1"],
     "nemo": ["--engine", "nemo"],
 }
+# Every HashTrie cell states its trie levels (KERMI-1, the user, 2026-12-10): `keys`, kermit's
+# default since then, so that no row depends on kermit's default. An arm's own
+# `--ds-layout-levels` replaces it (clap refuses a repeated flag): the `al` arm and the paper
+# unit, which states `keys` itself.
+HASH_LEVELS = ["--ds-layout-levels", "keys"]
+
+
+def cell_args(cell: str, flags: list[str]) -> list[str]:
+    """The arguments that select `cell` for a step whose arm passes `flags`: CELL_ARGS, plus
+    HASH_LEVELS on the hash cell unless the arm states its own levels."""
+    if cell == "hash" and "--ds-layout-levels" not in flags:
+        return [*CELL_ARGS[cell], *HASH_LEVELS]
+    return list(CELL_ARGS[cell])
 
 # Workload tag -> [(derived benchmark name, source cache dir)]. The source dir holds the
 # parquet files. For every workload but WatDiv it also holds the benchmark.yml whose
@@ -337,16 +350,17 @@ WORKLOAD_TIER = {"tri": 1, "rmat": 1, "wd": 1, "job": 1, "h2o": 1, "lubm": 2, "s
 # Nemo, and the kermit `mat` units it is compared with: tier 1 on these, 2 on JOB (12.8 h of
 # the dev-host engine estimate), 3 elsewhere. DuckDB: tier 2 on tier-1 workloads, else 3.
 NEMO_TIER1 = {"rmat", "wd", "h2o"}
-# Tier-2 arms: `keys` (#116) everywhere and the paper's ablation; on H2O 1e7 also the paper
+# Tier-2 arms: `al` (#116's `all` levels, against the cells' `keys`) everywhere and the
+# paper's ablation; on H2O 1e7 also the paper
 # unit's build comparators (PAPER: compare its `build` with `p8` and `ps8` only). Every other
 # arm, the single-setting ones, is tier 3.
-TIER2_ARMS = {"ky", *(arm for arm, _, _ in PAPER_ABLATION)}
+TIER2_ARMS = {"al", *(arm for arm, _, _ in PAPER_ABLATION)}
 H2O_TIER2_ARMS = {"p8", "ps8"}
 LSQB_UNITS = {"default", "e2e"}  # LSQB runs the four cells and `e2e` only
 
 
 def is_k_arm(arm: str) -> bool:
-    """A K-sweep step's arm, `k<K>` (`ky` is the keys arm)."""
+    """A K-sweep step's arm, `k<K>` (`al`, the all-levels arm, is none)."""
     return arm[:1] == "k" and arm[1:].isdigit()
 
 
@@ -455,7 +469,7 @@ def probes(tier: int) -> list[Probe]:
             add("h2o", n, c, "cost-based", arm, guard, flags)
     for tag in PRESCREEN_ORDER:
         for n in names[tag]:
-            add(tag, n, "hash", "cost-based", "ky", "keys", "--ds-layout-levels keys")
+            add(tag, n, "hash", "cost-based", "al", "all-levels", "--ds-layout-levels all")
     for tag in PRESCREEN_ORDER:
         for n in names[tag]:
             add(tag, n, "hash", "cost-based", PAPER[0], PAPER[1], PAPER[2])
@@ -472,8 +486,17 @@ def probes(tier: int) -> list[Probe]:
     return out
 
 
+# (cell, probe arm) -> the arm the pilot's rows name the same configuration by, for
+# prescreen_minutes: the pilot's hash cell ran `all` levels by default, which the `all-levels`
+# guard runs since the hash cell's default became `keys` (2026-12-10).
+PILOT_ARMS: dict[tuple[str, str], str] = {
+    ("hash", "all-levels"): "default",
+}
+
+
 def prescreen_minutes(tier: int, pilot: Path = PILOT_PRESCREEN) -> float:
-    """Tier `tier`'s prescreen in minutes, from the pilot's rows for the same probes: each
+    """Tier `tier`'s prescreen in minutes, from the pilot's rows for the same probes (under the
+    pilot's name for the configuration, PILOT_ARMS): each
     query's describe interval, the watchdog for one that timed out or was killed, and
     PROBE_START_S per probe. 0.0 when there are no pilot rows (the pilot itself); probes
     without rows count PROBE_START_S each and are reported on stderr."""
@@ -491,7 +514,7 @@ def prescreen_minutes(tier: int, pilot: Path = PILOT_PRESCREEN) -> float:
     s, unmatched = 0.0, 0
     for p in probes(tier):
         watchdog = watchdog_s(p.bench)
-        got = rows.get((p.bench, p.cell, p.opt, p.arm), [])
+        got = rows.get((p.bench, p.cell, p.opt, PILOT_ARMS.get((p.cell, p.arm), p.arm)), [])
         unmatched += not got
         s += PROBE_START_S + sum(
             r["interval_s"] if r.get("interval_s") is not None
@@ -516,6 +539,13 @@ K_STEP_MAX_MIN = 40
 
 if __name__ == "__main__":
     import argparse
+    import shlex
+
+    # run_bench.sh: `sweep.py cell-args CELL [FLAG ...]`, the step's cell arguments. Read before
+    # argparse, since the arm's flags start with `--`.
+    if sys.argv[1:2] == ["cell-args"]:
+        print(shlex.join(cell_args(sys.argv[2], sys.argv[3:])))
+        raise SystemExit(0)
 
     ap = argparse.ArgumentParser(description="The tiers' lists, for the shell scripts.")
     ap.add_argument("what", choices=["probes", "prescreen-minutes", "scale-stages"])

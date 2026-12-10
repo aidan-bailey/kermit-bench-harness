@@ -53,7 +53,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import yaml  # noqa: E402
 
 from sweep import (BENCH_DIR, CALIB, CELL_ARGS, MATERIALIZE_MAX_BYTES,  # noqa: E402
-                   RUN, watchdog_s)
+                   RUN, cell_args, watchdog_s)
 
 HEADER = "--- bench probe metadata"
 QUERY = re.compile(r"^\s+query:\s+(\S+)")
@@ -116,7 +116,7 @@ def invoke(kermit, bench, cell, opt, flags, only, timeout, report):
     """Runs one `bench probe`; returns (per-query header records, exit info)."""
     report.unlink(missing_ok=True)
     cmd = [kermit, "bench", "--report-json", str(report), "probe", bench,
-           *(["-q", only] if only else []), *CELL_ARGS[cell], "--optimiser", opt,
+           *(["-q", only] if only else []), *cell_args(cell, flags), "--optimiser", opt,
            "--materialize-max-bytes", str(MATERIALIZE_MAX_BYTES), *flags]
     env = dict(os.environ, KERMIT_WORKSPACE=str(RUN / "src"),
                XDG_CACHE_HOME=str(RUN / "cache"), RUST_BACKTRACE="0")

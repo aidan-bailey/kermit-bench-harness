@@ -16,6 +16,9 @@ timed steps; run it niced.
   Nemo's `build` and `space` against the replicates' default units, and its `materialize`
   against the `mat` units; plus the queries each engine was excluded from. Their `plan` is
   the shared cells' V and is checked with it.
+- The `al` arm (HashTrie `--ds-layout-levels all`) reads against the hash cell's default,
+  `keys` since 2026-12-10 (sweep.HASH_LEVELS): its ratio is `all` / `keys`. The pilot ran
+  the reverse, a `ky` arm against an `all` default.
 - The paper unit (sweep.PAPER, `pp8`) is an arm like any other in the arm tables. The units
   that also measure `end_to_end` (sweep.E2E_GUARDS: `lz`, the paper unit and its ablation)
   get a table per workload against the engine phase's `e2e` unit, the default Layouts on
