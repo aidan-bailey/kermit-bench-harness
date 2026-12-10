@@ -39,10 +39,10 @@ with Criterion 20 samples / 1 s / 1 s for the time metrics, and `--verify`.
     per column, against the hash cell's `keys` default, #116), at that workload's arm
     replicates. SNAP and JOB have no other arm.
 - The paper unit (sweep.PAPER, the user, 2026-11-17: the closest-to-paper HashTrie
-  configuration, `pp8`): under cost-based, on every workload, in every replicate its
+  configuration, `pp16`; the pilot's `pp8`): under cost-based, on every workload, in every replicate its
   workload runs (not only the arm replicates), as one more unit in the rotation. On R-MAT
-  the paper's ablation (sweep.PAPER_ABLATION: `pp8-le`, lazy expansion off, and
-  `pp8-le-sp`, pruning off as well) joins it.
+  the paper's ablation (sweep.PAPER_ABLATION: `pp16-le`, lazy expansion off, and
+  `pp16-le-sp`, pruning off as well) joins it.
 - `end-to-end` (sweep.E2E_GUARDS): the units with lazy expansion (`lz`, the paper unit) and
   the ablation's steps measure it beside `build iteration space`, since lazy expansion
   moves child building from `build` into `iteration`.

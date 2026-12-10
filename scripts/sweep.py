@@ -102,10 +102,12 @@ MATERIALIZE_MAX_BYTES = 64 * 2**30
 # from the default by the paper's optimisations alone, and the `fx` arm says what the hash
 # costs; HashIndex's SipHash default keeps the index cell on the same hash. The stack is
 # the join suite's `HashTrieSipPrunedLazyKeysPaper` (there at presized:2). PAPER_THREADS is
-# its build's thread count: 8, one per physical core of the benchmark node, for the pilot;
-# the thesis sweep sets it from the pilot's thread curve. Its build is parallel, so its
-# `build` compares with the other parallel builds (`p8`, `ps8`), not the serial cells.
-PAPER_THREADS = 8
+# its build's thread count: 16 for the thesis sweep, every logical CPU of the benchmark node
+# (placement `all`), from the pilot's thread curve (KERMI-1, the user, 2026-12-10:
+# presized:16 13.6 s, presized:4 on one socket 17.5 s, presized:8 across both 20.5 s); the
+# pilot ran 8. Its build is parallel, so its `build` compares with the other parallel builds
+# (`p8`, `ps8`), not the serial cells.
+PAPER_THREADS = 16
 PAPER_SIZING = "--ds-config root-capacity=tuples,child-capacity=tuples,load-factor=0.8"
 PAPER_BUILD = f"--ds-build hash-trie=presized:{PAPER_THREADS}"
 # (arm, guard, flags): make_plan.py's arm name, prescreen.sh's guard name, and the flags.
@@ -493,8 +495,13 @@ def probes(tier: int) -> list[Probe]:
 # (cell, probe arm) -> the arm the pilot's rows name the same configuration by, for
 # prescreen_minutes: the pilot's hash cell ran `all` levels by default, which the `all-levels`
 # guard runs since the hash cell's default became `keys` (2026-12-10).
+# The pilot ran the paper unit and its ablation on 8 threads (`paper8*`): an overestimate for
+# PAPER_THREADS, whose build is faster.
+PILOT_PAPER_THREADS = 8
 PILOT_ARMS: dict[tuple[str, str], str] = {
     ("hash", "all-levels"): "default",
+    **{("hash", guard): guard.replace(f"paper{PAPER_THREADS}", f"paper{PILOT_PAPER_THREADS}", 1)
+       for _, guard, _ in (PAPER, *PAPER_ABLATION)},
 }
 
 

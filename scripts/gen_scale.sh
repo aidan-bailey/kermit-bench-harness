@@ -26,6 +26,7 @@ K=$W/bin/kermit-$(cut -c1-7 "$W/COMMIT")
 G=$W/sources/gen
 U=$W/sources/watdiv-upstream
 export KERMIT_WORKSPACE=$W/src XDG_CACHE_HOME=$W/cache
+export UV_CACHE_DIR="$W/cache/uv"  # uv's cache in the run dir, as lib.sh's (KERMI-1)
 cd "$W"
 mkdir -p "$G"
 M() { python3 -I scripts/measure.py "$@"; }

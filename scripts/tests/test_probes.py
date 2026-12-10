@@ -352,3 +352,34 @@ def test_youtube_stages_triangle_and_clique4(monkeypatch, tmp_path):
     assert name == "sw-snap-youtube-pre"
     assert [(q["name"], q.get("expected")) for q in qs] == [
         ("calib", None), ("triangle", 1), ("clique4", 4)]
+
+
+def test_the_paper_config_builds_on_sixteen_threads():
+    """The pilot's thread curve (KERMI-1): presized:16 13.6 s, presized:4 on one socket 17.5 s,
+    presized:8 across both 20.5 s, so the paper unit builds on 16 threads (placement `all`)."""
+    from sweep import PAPER, PAPER_ABLATION, PAPER_BUILD, PAPER_THREADS
+    assert PAPER_THREADS == 16
+    assert PAPER[:2] == ("pp16", "paper16")
+    assert PAPER_BUILD == "--ds-build hash-trie=presized:16"
+    assert all(PAPER_BUILD in flags for _, _, flags in (PAPER, *PAPER_ABLATION))
+
+
+def test_the_paper_guards_read_the_pilots_eight_thread_rows():
+    """The pilot ran the paper unit and its ablation on 8 threads (`paper8*` guards); the tier
+    gate's estimate reads those rows for the 16-thread guards (sweep.PILOT_ARMS), an
+    overestimate, since 16 threads built faster."""
+    from sweep import PAPER, PAPER_ABLATION, PILOT_ARMS
+    assert {guard: PILOT_ARMS[("hash", guard)] for _, guard, _ in (PAPER, *PAPER_ABLATION)} == {
+        "paper16": "paper8", "paper16-le": "paper8-le", "paper16-le-sp": "paper8-le-sp"}
+
+
+def test_every_uv_and_cargo_call_keeps_its_cache_in_the_run_dir():
+    """uv's and cargo's caches live in the run dir, not the node's home (KERMI-1): lib.sh (the
+    sweep's scripts) and gen_scale.sh export UV_CACHE_DIR; build.sh exports CARGO_HOME before
+    it builds, seeded from ~/.cargo's registry and git checkouts when it is empty."""
+    for script in ("lib.sh", "gen_scale.sh"):
+        assert 'export UV_CACHE_DIR="$W/cache/uv"' in (SCRIPTS / script).read_text(), script
+    build = (SCRIPTS / "build.sh").read_text()
+    export = build.index('export CARGO_HOME="$W/cache/cargo"')
+    assert export < build.index("cargo build")
+    assert 'for d in registry git' in build and '"$HOME/.cargo/$d"' in build

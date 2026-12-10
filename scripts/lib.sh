@@ -5,6 +5,9 @@
 # host D-state
 # `kworker/*+rcu_gp` threads hold the 1-min load near 1.8 while using no CPU.
 #
+# uv's cache in the run dir, not the node's home (KERMI-1): every script that sources this
+# file runs its Python through `uv run`.
+export UV_CACHE_DIR="$W/cache/uv"
 # DEADLINE (a unix time, in the run dir) is the budget (set after the prescreen from the plan estimate; README); 0 or absent = none.
 fits() { # fits <minutes>: whether work of that length (x 1.2, for estimate error) ends
           # before the deadline
