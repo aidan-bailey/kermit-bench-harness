@@ -15,9 +15,9 @@
 #
 # The order, within a tier (sweep.probes, which keeps each probe whose unit sweep.unit_tier
 # puts in the tier):
-# - the shared cells, then the index cell (the binary hash join, cost-based): its probes run
-#   after the shared cells', so they cannot shape the shared sets (probe.py's skip rule draws
-#   on the shared cells only), and a query that timed out on a shared cell is skipped on it;
+# - the shared cells, then the index cell (the binary hash join, cost-based), whose sets are
+#   drawn from the shared ones (select_queries.py). No cell skips a query because another
+#   cell timed out on it: each skips only what it has recorded itself (probe.py);
 # - the engines, cost-based, with sets of their own (select_queries.py): DuckDB (one thread)
 #   and Nemo (`--materialize`, since it has no streamed count);
 # - the arm guards, cost-based: seek-linear (WatDiv, LUBM), the H2O arms (a build mode at

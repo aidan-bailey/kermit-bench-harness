@@ -10,8 +10,9 @@ fixed before the prescreen runs:
   time (`bench probe`'s single runs) <= CRIT_MAX_S on every cell.
 - Side set: verified on every cell, but above CRIT_MAX_S on one. It is timed by
   `bench probe` (single runs, verified, probe.py), not Criterion.
-- Excluded: timed out (probe watchdog, QUERY_TIMEOUT_S), or skipped after a timeout on one
-  cell under that optimiser.
+- Excluded: timed out (probe watchdog, QUERY_TIMEOUT_S) on one cell under that optimiser, or
+  skipped (a row of probe.py's cross-cell skip rule, which it wrote from 2026-10-25 until
+  2026-12-10; probe.py now runs every cell to its own watchdog).
 - Amendment 1, after the 12 GiB cap killed JOB template 6 on HashTrie: a query killed by
   the chain's memory cap drops that (benchmark, cell), not the query. The benchmark's sets
   are taken over the cells left (`cells`, `dropped_cells`).

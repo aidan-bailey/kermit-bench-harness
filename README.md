@@ -257,8 +257,8 @@ Times are the node's log times (UTC+1).
   R-MAT uniform s12 (tree cell), and 2.5x slower on WatDiv `q0005` (tree and column cells).
 - **Tier 1's prescreen** ended at 18:27, all 285 probes:
   - 2,350 of 2,367 rows verified, none wrong;
-  - WatDiv `q0005` timed out on the hash cell (300 s), so it was skipped on `index` and Nemo,
-    and its `materialize` guard did the same;
+  - WatDiv `q0005` timed out on the hash cell (300 s), so it was skipped on `index` and Nemo
+    (the cross-cell skip rule, gone since 2026-12-10), and its `materialize` guard did the same;
   - the binary hash join timed out (900 s) on R-MAT mild s20 `triangle` and Graph500 s14
     `clique4`, under both the default arm and `materialize`;
   - Nemo skipped eight R-MAT queries over the 4 GiB materialize limit;
@@ -404,6 +404,14 @@ No `PILOT` marker. Then, in `T`:
     query. With the thesis sweep's 750 s that would still have cut off R-MAT queries
     between 750 and 900 s. The pilot took this fix on 2026-12-09 (the user).
     `test_probe_defaults_to_the_benchmarks_watchdog`.
+- **For the thesis sweep, from the pilot's results (the user, 2026-12-10, KERMI-1).** The
+  pilot stopped on 2026-12-10; none of this ran in it.
+  - **No cross-cell skips.** `probe.py` no longer skips a query on one cell because another
+    cell timed out on it, or was skipped, under the same optimiser and arm: a cell skips only
+    what it has already recorded. The rule (2026-10-25) hid results: ColumnTrie was fastest on
+    queries TreeTrie timed out on, and HashTrie `incremental` was never measured after
+    ColumnTrie `incremental` timed out. Such cells now run to their own watchdog, which costs
+    prescreen time. `test_a_cell_runs_queries_another_cell_timed_out_on`.
 
 ## Expected cost
 

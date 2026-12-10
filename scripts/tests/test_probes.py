@@ -191,3 +191,36 @@ def test_probe_defaults_to_the_benchmarks_watchdog(monkeypatch, tmp_path):
     assert seen == [RMAT_TIMEOUT_S, QUERY_TIMEOUT_S, 5.0]
     assert watchdog_s("sw-rmat-mild-s20-pre") == RMAT_TIMEOUT_S
     assert watchdog_s("sw-h2o-pre") == QUERY_TIMEOUT_S
+
+
+def test_a_cell_runs_queries_another_cell_timed_out_on(monkeypatch, tmp_path):
+    """A query that timed out, or was skipped, on another cell still runs on this one: the
+    cross-structure skip rule hid results (the pilot, 2026-12-10: ColumnTrie fastest where
+    TreeTrie timed out; HashTrie `incremental` never measured after ColumnTrie's timed out).
+    A cell skips only what it has already recorded under its own key."""
+    import probe
+    seen = []
+
+    class Stop(Exception):
+        pass
+
+    def fake_invoke(kermit, bench, cell, opt, flags, only, timeout, report):
+        seen.append(only)
+        raise Stop
+
+    monkeypatch.setattr(probe, "invoke", fake_invoke)
+    monkeypatch.setattr(probe, "bench_queries", lambda bench: ["calib", "q1"])
+    out = tmp_path / "out.jsonl"
+    key = {"label": "t", "bench": "sw-wd-pre", "optimiser": "cost-based", "arm": "default"}
+    out.write_text("".join(
+        json.dumps({**key, "cell": cell, "query": "q1", "status": status}) + "\n"
+        for cell, status in (("tree", "timeout"), ("column", "skipped"))))
+    monkeypatch.setattr(sys, "argv", ["probe.py", "kermit", "sw-wd-pre", "hash", "cost-based",
+                                      str(out), "--label", "t"])
+    try:
+        probe.main()
+    except Stop:
+        pass
+    assert seen == [None], "one invocation over the whole benchmark, q1 included"
+    rows = [json.loads(line) for line in out.read_text().splitlines()]
+    assert not [r for r in rows if r["cell"] == "hash"], "no skipped row for the hash cell"

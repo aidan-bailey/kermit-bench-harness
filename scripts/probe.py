@@ -52,7 +52,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import yaml  # noqa: E402
 
-from sweep import (BENCH_DIR, CALIB, CELL_ARGS, CELLS, MATERIALIZE_MAX_BYTES,  # noqa: E402
+from sweep import (BENCH_DIR, CALIB, CELL_ARGS, MATERIALIZE_MAX_BYTES,  # noqa: E402
                    RUN, watchdog_s)
 
 HEADER = "--- bench probe metadata"
@@ -210,15 +210,10 @@ def main() -> int:
     todo = [q for q in names if q not in done]
     if not todo:
         return 0
-    # Under one optimiser and arm the shared cells run one plan, so a query that timed out
-    # on another shared cell is skipped here (`skipped`, which selection treats as a
-    # timeout). The 2026-10-24 sweep added this rule on 2026-10-25. The index cell is
-    # skipped there too, since its sets are drawn from the shared ones, but its own
-    # timeouts skip nothing: it runs another join over the reordered plan V'.
-    timed_out_elsewhere = {
-        r["query"] for r in records
-        if (r["label"], r["bench"], r["optimiser"], r["arm"]) == (args.label, args.bench, args.optimiser, args.arm)
-        and r["cell"] != args.cell and r["cell"] in CELLS and r["status"] in ("timeout", "skipped")}
+    # A cell skips only the queries it has already recorded under its own key: one cell's
+    # timeout says nothing about another structure's join on the same plan (the pilot,
+    # 2026-12-10: ColumnTrie was fastest on queries TreeTrie timed out on). The rule that
+    # skipped such queries (2026-10-25) is gone; such a cell now runs to its own watchdog.
     base = {"label": args.label, "bench": args.bench, "cell": args.cell,
             "optimiser": args.optimiser, "arm": args.arm, "flags": args.arm_flags}
     bad = 0
@@ -251,11 +246,6 @@ def main() -> int:
                   else "killed" if info["exit"] == -signal.SIGKILL else "fail")
         return {"query": name, "status": status, "mode": mode, "exit": info["exit"],
                 "max_rss_mb": info["max_rss_mb"], "tail": info["tail"]}
-
-    for name in [q for q in todo if q in timed_out_elsewhere]:
-        emit({"query": name, "status": "skipped", "mode": "skip",
-              "reason": "timed out on another cell under this optimiser and arm"})
-    todo = [q for q in todo if q not in timed_out_elsewhere]
 
     # One invocation over the whole benchmark (its first query is `calib`).
     if len(todo) == len(names):
