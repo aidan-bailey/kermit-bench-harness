@@ -442,6 +442,14 @@ No `PILOT` marker. Then, in `T`:
     `CARGO_HOME=$W/cache/cargo`, seeded once from `~/.cargo`'s registry and git checkouts
     (copied; the user kept `~/.cargo` on the node for this), so nothing new lands in the
     node's home. `test_every_uv_and_cargo_call_keeps_its_cache_in_the_run_dir`.
+  - **A skipped `materialize` is estimated.** A query whose prescreen probe skipped
+    `materialize` at the probe's limit recorded no M, so `sweep.query_seconds` added nothing
+    for it, though the sweep's 64 GiB limit runs it. When the skip note's bytes
+    (`sweep.skipped_materialize_bytes`) fit `MATERIALIZE_MAX_BYTES`, M is estimated at twice
+    the count time (the pilot: materialize 1.1-1.3x count, about 2x on H2O and Oxford); a
+    query the sweep's limit still skips adds nothing. This is the timed plan's estimate; the
+    tier gate's prescreen estimate (setup step 0) is unchanged.
+    `test_a_materialize_the_probes_limit_skipped_is_estimated_at_twice_the_count`.
 
 ## Expected cost
 
