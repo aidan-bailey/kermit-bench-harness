@@ -295,6 +295,26 @@ def test_cell_args_subcommand():
     assert cell_args("duckdb", "--materialize") == "--engine duckdb --engine-threads 1"
 
 
+def test_an_arm_stating_its_levels_after_an_equals_sign_is_not_given_keys_too():
+    """clap takes `--ds-layout-levels=all` as well as the two-token form, so an arm written
+    either way states its own levels and the hash cell adds no `keys` (clap refuses a
+    repeated flag, which would fail the step)."""
+    from sweep import cell_args
+    assert cell_args("hash", ["--ds-layout-levels=all"]) == ["-i", "hash-trie", "-a", "hash-triejoin"]
+
+
+def test_every_python_call_in_the_plan_loop_reads_dev_null():
+    """run_bench.sh's step loop reads plan.tsv on stdin (`done < "$PLAN"`), so a child that read
+    stdin would silently eat plan steps: every `$PY` call in the loop reads /dev/null."""
+    lines = (SCRIPTS / "run_bench.sh").read_text().replace("\\\n", " ").splitlines()
+    start = next(i for i, line in enumerate(lines) if line.startswith("while IFS="))
+    end = next(i for i, line in enumerate(lines) if line.startswith('done < "$PLAN"'))
+    calls = [line for line in lines[start + 1:end] if "$PY " in line]
+    assert len(calls) >= 2  # sweep.py cell-args and probe.py
+    for line in calls:
+        assert "< /dev/null" in line, line
+
+
 def test_run_bench_takes_its_cell_args_from_sweep():
     """One table of cell arguments, sweep.CELL_ARGS: run_bench.sh's copy is gone."""
     run = (SCRIPTS / "run_bench.sh").read_text()
@@ -405,10 +425,47 @@ def test_the_paper_guards_read_the_pilots_eight_thread_rows():
 def test_every_uv_and_cargo_call_keeps_its_cache_in_the_run_dir():
     """uv's and cargo's caches live in the run dir, not the node's home (KERMI-1): lib.sh (the
     sweep's scripts) and gen_scale.sh export UV_CACHE_DIR; build.sh exports CARGO_HOME before
-    it builds, seeded from ~/.cargo's registry and git checkouts when it is empty."""
+    it builds, seeded from ~/.cargo's registry and git checkouts until it is marked seeded."""
     for script in ("lib.sh", "gen_scale.sh"):
         assert 'export UV_CACHE_DIR="$W/cache/uv"' in (SCRIPTS / script).read_text(), script
     build = (SCRIPTS / "build.sh").read_text()
     export = build.index('export CARGO_HOME="$W/cache/cargo"')
     assert export < build.index("cargo build")
     assert 'for d in registry git' in build and '"$HOME/.cargo/$d"' in build
+
+
+def test_build_completes_a_cargo_home_seed_that_failed_partway(tmp_path):
+    """build.sh marks CARGO_HOME seeded only once every copy has finished, so a copy that
+    failed partway is completed on the next run instead of kept; ~/.cargo is only read.
+    build.sh then refuses on its own checks (no src/ archive here), so nothing builds."""
+    import os
+    import shutil
+    import subprocess
+    w = tmp_path / "run"
+    (w / "scripts").mkdir(parents=True)
+    shutil.copy(SCRIPTS / "build.sh", w / "scripts" / "build.sh")
+    (w / "COMMIT").write_text("0" * 40 + "\n")
+    registry = tmp_path / "home" / ".cargo" / "registry"
+    registry.mkdir(parents=True)
+    (registry / "readable").write_text("a")
+    unreadable = registry / "unreadable"
+    unreadable.write_text("b")
+    env = {**os.environ, "HOME": str(tmp_path / "home")}
+
+    def build():
+        return subprocess.run(["bash", str(w / "scripts" / "build.sh")], env=env,
+                              capture_output=True, text=True)
+
+    unreadable.chmod(0)
+    try:
+        first = build()
+    finally:
+        unreadable.chmod(0o644)
+    assert first.returncode != 0 and "seeding CARGO_HOME from ~/.cargo/registry failed" in first.stdout
+    seeded = w / "cache" / "cargo" / "registry"
+    assert not (seeded / "unreadable").exists()
+    second = build()
+    assert (seeded / "unreadable").exists(), second.stdout
+    assert (seeded / "unreadable").read_text() == "b" and (seeded / "readable").read_text() == "a"
+    assert sorted(p.name for p in registry.iterdir()) == ["readable", "unreadable"]
+    assert "refusing" in second.stdout  # stopped before any cargo build

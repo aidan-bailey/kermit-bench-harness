@@ -71,8 +71,9 @@ while IFS=$'\t' read -r id phase bench query cell opt metrics rep arm flags est_
     extra=(); [ "$flags" = "-" ] || read -r -a extra <<< "$flags"
     read -r -a mlist <<< "$metrics"
     # The cell's arguments, from sweep.cell_args (one table; the hash cell adds its `keys`
-    # levels unless the arm states its own).
-    read -r -a cargs <<< "$($PY scripts/sweep.py cell-args "$cell" "${extra[@]}")"
+    # levels unless the arm states its own). Its stdin is /dev/null, like every command in
+    # this loop, which reads the plan on stdin.
+    read -r -a cargs <<< "$($PY scripts/sweep.py cell-args "$cell" "${extra[@]}" < /dev/null)"
     [ "${#cargs[@]}" -gt 0 ] || { echo "run_bench.sh: no cell arguments for $id (cell $cell)"; echo "RUN_EXIT=1"; exit 1; }
     limit=$(awk -v e="$est_min" 'BEGIN {printf "%d", 4 * e * 60 + 600}')
     place=$(placement_for "$flags" "$bench")

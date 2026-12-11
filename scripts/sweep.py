@@ -150,8 +150,10 @@ HASH_LEVELS = ["--ds-layout-levels", "keys"]
 
 def cell_args(cell: str, flags: list[str]) -> list[str]:
     """The arguments that select `cell` for a step whose arm passes `flags`: CELL_ARGS, plus
-    HASH_LEVELS on the hash cell unless the arm states its own levels."""
-    if cell == "hash" and "--ds-layout-levels" not in flags:
+    HASH_LEVELS on the hash cell unless the arm states its own levels (`--ds-layout-levels X`
+    or `--ds-layout-levels=X`)."""
+    levels = HASH_LEVELS[0]
+    if cell == "hash" and not any(f == levels or f.startswith(levels + "=") for f in flags):
         return [*CELL_ARGS[cell], *HASH_LEVELS]
     return list(CELL_ARGS[cell])
 

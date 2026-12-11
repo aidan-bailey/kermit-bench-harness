@@ -418,10 +418,16 @@ No `PILOT` marker. Then, in `T`:
     a repeated flag. `run_bench.sh` reads a step's cell arguments from `sweep.py cell-args`,
     so its copy of the table is gone. The `ky` arm (`keys`, guard `keys`) became `al`
     (`--ds-layout-levels all`, guard `all-levels`), tier 2 as before; `analyse.py`'s arm
-    tables then read `all` / `keys`, the reverse of the pilot's. The pilot's `keys`-guard rows
-    correspond to the new default hash cell, and its `default` hash rows to the `all-levels`
-    guard, which the tier gate's estimate reads through `sweep.PILOT_ARMS`. The hash cell's
-    other arms now run under `keys` too.
+    tables then read `all` / `keys`, the reverse of the pilot's. The tier gate estimates both
+    the new default hash cell and the `all-levels` guard (through `sweep.PILOT_ARMS`) from the
+    pilot's `default` hash rows, which ran all levels: an overestimate for the default cell,
+    whose `keys` build is smaller, chosen because the pilot's `keys` rows cover only 60 of its
+    63 benchmarks. An arm states its levels as `--ds-layout-levels X` or
+    `--ds-layout-levels=X`; either replaces the cell's `keys`. The hash cell's other arms now
+    run under `keys` too. `run_bench.sh` gives `sweep.py cell-args` /dev/null as stdin, like
+    every command in its loop, which reads the plan on stdin.
+    `test_an_arm_stating_its_levels_after_an_equals_sign_is_not_given_keys_too`,
+    `test_every_python_call_in_the_plan_loop_reads_dev_null`.
   - **DuckDB at 320 GB in the scale stages.** kermit's DuckDB `memory_limit` is now a flag
     (`--engine-memory-limit`, default 8 GB, recorded as `engine_memory_limit`). At H2O 1e9
     every kermit cell scaled about 10x for 10x the rows while DuckDB's join grew 13-71x: it
@@ -443,7 +449,9 @@ No `PILOT` marker. Then, in `T`:
     `gen_scale.sh` export `UV_CACHE_DIR=$W/cache/uv`, and `build.sh` exports
     `CARGO_HOME=$W/cache/cargo`, seeded once from `~/.cargo`'s registry and git checkouts
     (copied; the user kept `~/.cargo` on the node for this), so nothing new lands in the
-    node's home. `test_every_uv_and_cargo_call_keeps_its_cache_in_the_run_dir`.
+    node's home. `.seeded` marks a finished seed, so a copy that failed partway is completed
+    on the next run. `test_every_uv_and_cargo_call_keeps_its_cache_in_the_run_dir`,
+    `test_build_completes_a_cargo_home_seed_that_failed_partway`.
   - **A skipped `materialize` is estimated.** A query whose prescreen probe skipped
     `materialize` at the probe's limit recorded no M, so `sweep.query_seconds` added nothing
     for it, though the sweep's 64 GiB limit runs it. When the skip note's bytes

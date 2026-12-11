@@ -20,17 +20,20 @@ W=$(cd "$(dirname "$0")/.." && pwd)
 FULL=$(cat "$W/COMMIT")
 SHA=${FULL:0:7}
 export CARGO_TARGET_DIR=$W/target-build CARGO_BUILD_JOBS=${BUILD_JOBS:-8}
-# Cargo's downloads in the run dir, not the node's home (KERMI-1). An empty CARGO_HOME is
-# seeded once from ~/.cargo's registry and git checkouts, which the user kept on the node for
-# this, so the build fetches only what they lack. Copied, never moved: ~/.cargo stays.
+# Cargo's downloads in the run dir, not the node's home (KERMI-1). CARGO_HOME is seeded from
+# ~/.cargo's registry and git checkouts, which the user kept on the node for this, so the
+# build fetches only what they lack. `.seeded` is written once every copy has finished, so a
+# copy that failed partway is completed (copied over) on the next run rather than kept.
+# Copied, never moved: ~/.cargo stays.
 export CARGO_HOME="$W/cache/cargo"
-if [ -z "$(ls -A "$CARGO_HOME" 2>/dev/null)" ]; then
+if [ ! -e "$CARGO_HOME/.seeded" ]; then
     mkdir -p "$CARGO_HOME"
     for d in registry git; do
         if [ -d "$HOME/.cargo/$d" ]; then
             cp -a "$HOME/.cargo/$d" "$CARGO_HOME/" || { echo "seeding CARGO_HOME from ~/.cargo/$d failed"; exit 1; }
         fi
     done
+    touch "$CARGO_HOME/.seeded"
     echo "CARGO_HOME $CARGO_HOME seeded: $(ls "$CARGO_HOME" | tr '\n' ' ')"
 fi
 [ -e "$CARGO_TARGET_DIR" ] && { echo "target dir exists; refusing"; exit 1; }
