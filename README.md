@@ -465,6 +465,17 @@ No `PILOT` marker. Then, in `T`:
     minutes to 624, 374 and 296 for tiers 1, 2 and 3.
     `test_a_materialize_the_probes_limit_skipped_is_estimated_at_twice_the_count`,
     `test_a_materialize_the_pilot_skipped_counts_one_build_one_count_and_twice_the_count`.
+- **A side step's guard without times costs its watchdog (2026-12-11).** `select_queries.py`
+  judges an arm over the Criterion set, while a `mat` side step runs every side-set query.
+  So a query whose count verified on every cell and whose `materialize` guard timed out
+  reached `make_plan.py`'s estimate as a row with no times, and the planner stopped with
+  `KeyError: 'build_s'`: no plan, and the chain ends after that tier's prescreen. The pilot
+  never met it, because the cross-cell skip rule and the 4 GiB materialize limit kept such
+  queries out of the side sets; it showed in a dry run of the thesis plan over the pilot's
+  rows (WatDiv q0005 on the hash cell). `make_plan.py` now keeps the query and counts
+  `sweep.watchdog_s` for it: the step runs it to its watchdog again and records the timeout,
+  as each cell does since 2026-12-10. The selection is unchanged.
+  `test_a_side_query_whose_materialize_guard_timed_out_costs_its_watchdog`.
 
 ## Expected cost
 

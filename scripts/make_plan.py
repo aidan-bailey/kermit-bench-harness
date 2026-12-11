@@ -90,7 +90,9 @@ Estimates: per query, sweep.query_seconds (the measure layer's costs, from the p
 single-run build and count and the describe step's interval), plus the benchmark's calib
 interval (start, load, planning) per step, times 1.1. The seek arms run iteration only
 (ITER_ONLY_ARMS). A `mat` unit is estimated from its `materialize` guard, and Nemo's
-materialize runs on a fresh build per sample (it changes the built state).
+materialize runs on a fresh build per sample (it changes the built state). A side step's
+query whose guard timed out or was killed has no times to estimate from: it is kept, since
+the step runs every side-set query, and costs its watchdog (sweep.watchdog_s).
 """
 
 from __future__ import annotations
@@ -103,7 +105,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from sweep import (CALIB, E2E_GUARDS, ENGINES, INDEX, K_STEP_MAX_MIN, KERMIT_ENGINE_UNITS,  # noqa: E402
                    LAZY_GUARDS, OPT_SHORT, OPTS, PAPER, PAPER_ABLATION, PILOT, PLAN_PARTS, RUN,
-                   THREADS, WORKLOADS, is_k_arm, opt_bench, query_seconds, unit_tier)
+                   THREADS, WORKLOADS, is_k_arm, opt_bench, query_seconds, unit_tier, watchdog_s)
 
 RT = "--ds-config root-capacity=tuples"
 A2 = "--ds-config root-capacity=tuples,child-capacity=tuples,load-factor=0.8"
@@ -264,6 +266,13 @@ def main() -> int:
             elif arm in ("sl", "sb"):  # unguarded: 10x linear, 1.5x binary (2026-10-07 WatDiv)
                 f = 10 if arm == "sl" else 1.5
                 r = {**r, "count_s": f * r["count_s"], "interval_s": r["interval_s"] + (f - 1) * r["count_s"]}
+            # A guard row without times, on a side step alone: select_queries.py judges an
+            # arm over the Criterion set, and a side step runs every side-set query, so one
+            # whose count verified and whose guard timed out (or was killed) arrives here.
+            # The step runs it to its watchdog again, which is then its cost.
+            if metrics == "side" and r["status"] in ("timeout", "killed", "skipped"):
+                s += watchdog_s(base)
+                continue
             s += query_seconds(r, metrics, lazy=guard in LAZY_GUARDS, mutates=cell == "nemo", k=k)
         return round(1.1 * s / 60 + 0.05, 2)
 
