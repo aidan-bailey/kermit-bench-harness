@@ -145,3 +145,12 @@ def crossover(points: list[tuple[int, float]]) -> float | None:
     if points and points[-1][1] == 1:
         return float(points[-1][0])
     return None
+
+
+def crossings(points: list[tuple[int, float]]) -> list[int]:
+    """Each pass of `ratio` through 1 along `points` ([(K, ratio)], sorted by K), in order: -1
+    where it falls (H5's crossover, B overtaking A), +1 where it rises. `crossover` reports
+    the first; a noisy curve may pass more than once. Ratios of exactly 1 are passed over, so
+    1 between two sides is one crossing and a touch of 1 is none."""
+    above = [r > 1 for _, r in points if r != 1]
+    return [1 if b else -1 for a, b in zip(above, above[1:]) if a != b]

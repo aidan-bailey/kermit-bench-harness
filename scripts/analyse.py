@@ -494,7 +494,7 @@ def ksweep_table():
     phases (the default units' build and iteration medians), the measured crossover K^ (where
     B's end_to_end / A's crosses 1) and K^ / K*(phases); then, per workload, the pairs where
     one cell won both phases on the Criterion queries (no crossover at any K)."""
-    from ksweep import CELL_ORDER, crossover, k_star
+    from ksweep import CELL_ORDER, crossings, crossover, k_star
     sel = json.loads((RUN / "ksweep.json").read_text())
 
     def m(metric, tag, cell, arm, q):
@@ -514,15 +514,19 @@ def ksweep_table():
             kp = k_star(*ph) if None not in ph else None
             pts = [(k, m("end_to_end", tag, b, f"k{k}", q) / m("end_to_end", tag, a, f"k{k}", q))
                    for k in e["ks"] if m("end_to_end", tag, a, f"k{k}", q) and m("end_to_end", tag, b, f"k{k}", q)]
-            kh = crossover(pts)
+            kh, passes = crossover(pts), crossings(pts)
             # A and B come from the prescreen's single runs. The medians may disagree (K* from the
-            # phases is then not positive), and a ratio that rises through 1 is no H5 crossover:
-            # both are flagged, and neither gives a K^/K* ratio.
+            # phases is then not positive); a ratio that rises through 1 at K^ is no H5
+            # crossover; and a ratio that passes 1 more than once (noise) has no single K^. All
+            # three are flagged, and none gives a K^/K* ratio.
             flipped = kp is not None and kp <= 0
-            rising = kh is not None and pts[0][1] < pts[-1][1]
-            ratio = kh / kp if kh is not None and kp and not flipped and not rising else None
+            rising = kh is not None and (passes[0] > 0 if passes else pts[0][1] < pts[-1][1])
+            multiple = len(passes) > 1
+            ratio = (kh / kp if kh is not None and kp and not flipped and not rising and not multiple
+                     else None)
             note = ((" [roles flipped in the medians]" if flipped else "")
-                    + (" [the ratio rises through 1]" if rising else ""))
+                    + (" [the ratio rises through 1]" if rising else "")
+                    + (f" [the ratio passes 1 {len(passes)} times; K^ is the first]" if multiple else ""))
             link = f" (linked from {e['linked_from'].removeprefix('sw-')})" if e["linked_from"] else ""
             print(f"  {q:34} {a + '/' + b:15} {fk(p['k_star']):>7} {fk(kp):>9} {fk(kh):>7} {fk(ratio):>6}  "
                   + " ".join(f"{k}:{r:.2f}" for k, r in pts) + link + note)

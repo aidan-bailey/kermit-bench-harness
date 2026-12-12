@@ -5,7 +5,8 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from ksweep import crossing_pairs, crossover, k_star, k_values, select, spread  # noqa: E402
+from ksweep import (crossing_pairs, crossings, crossover, k_star, k_values, select,  # noqa: E402
+                    spread)
 
 
 def test_a_pair_crosses_when_one_builds_and_the_other_iterates_faster():
@@ -41,6 +42,20 @@ def test_crossover_interpolates_in_log_k():
     assert crossover([(1, 2.0), (4, 1.5)]) is None
     assert crossover([(1, 1.0), (4, 0.5)]) == 1.0
     assert crossover([(1, 2.0), (4, 1.5), (16, 1.0)]) == 16.0
+
+
+def test_crossings_lists_each_pass_through_1_with_its_direction():
+    assert crossings([(1, 2.0), (4, 0.5)]) == [-1]
+    assert crossings([(1, 0.5), (4, 2.0)]) == [1]
+    assert crossings([(1, 2.0), (4, 1.5)]) == []
+    # A noisy curve: falls through 1, then rises back (the 2026-11-18 validation's JOB 1 1c
+    # index/tree), and its first and last ratios lie on the same side.
+    assert crossings([(1, 1.2), (2, 0.9), (4, 1.1)]) == [-1, 1]
+    assert crossings([(1, 1.2), (2, 0.9), (4, 1.1), (8, 0.8)]) == [-1, 1, -1]
+    # A ratio of exactly 1 between two sides is one crossing; a touch of 1 is none.
+    assert crossings([(1, 2.0), (2, 1.0), (4, 0.5)]) == [-1]
+    assert crossings([(1, 2.0), (2, 1.0), (4, 1.5)]) == []
+    assert crossings([]) == []
 
 
 def sets_with(rmat):

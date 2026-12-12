@@ -100,7 +100,9 @@ the prescreen's single runs), it predicts the crossover K* = Δbuild / Δiterati
 1 < K* <= 256, picks at most three queries per workload (one in the pilot) spread over K*,
 links R-MAT picks across their skew's scales, and runs `end-to-end --queries-per-build K` at
 K = 1 and the powers of two within 4x of K*. `analyse.py` prints the measured crossover
-against both predictions, and the pairs where one cell won both phases.
+against both predictions, and the pairs where one cell won both phases. It flags three
+cases and gives them no K^/K* ratio: the roles flipped in the medians, a ratio that rises
+through 1, and a ratio that passes 1 more than once.
 
 **Files per tier:** `queries-t<N>.json` (a tier never moves a set a lower tier timed:
 `select_queries.py` exits 4 instead), `ksweep.json` (tier 1; `make_plan.py` stops without
@@ -489,6 +491,18 @@ No `PILOT` marker. Then, in `T`:
 
   The other estimates are `h2o1e8` 20 (pilot 14), `rmat24u` 40 (28), `rmat24m` 40 (26),
   `h2o1e9` 240 (190, with DuckDB then capped at 8GB) and `rmat24g` 40 (24).
+- **The K table flags a ratio that passes 1 more than once (2026-12-12, KERMI-3; the user
+  chose to fix it before the thesis sweep).** `analyse.py` judged "rises through 1" from the
+  first and last ratios only. So a noisy curve that fell through 1 and rose back printed K^
+  and a K^/K* ratio with no flag. In the 2026-11-18 validation that was JOB 1 `1c` index/tree,
+  1.74 … 1.36, 0.41, 0.94, 1.60, 1.19, which printed K^ 41.7 and 0.468.
+  - `ksweep.crossings` lists each pass through 1 with its direction.
+  - "Rises" is now the direction of the pass that K^ reports, which is the first.
+  - A curve with more than one pass is flagged `[the ratio passes 1 N times; K^ is the
+    first]` and gets no ratio.
+
+  On the validation run's data, that row is the only line of `analyse.py`'s output that
+  changes. Its test is `test_crossings_lists_each_pass_through_1_with_its_direction`.
 
 ## Expected cost
 
