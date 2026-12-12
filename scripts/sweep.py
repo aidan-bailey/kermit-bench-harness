@@ -420,15 +420,16 @@ def unit_tier(tag: str, cell: str, arm: str, rep: int = 1) -> int | None:
 PLAN_PARTS = {"t1": 1, "t2": 2, "t2r3": 2, "t3": 3}
 # The scale stages of each tier (chain.sh `scale_stages`), in order, with their deadline
 # estimates in minutes. They cover the probes only: the thesis sweep reuses the pilot's
-# generated data (README, "Setting up the thesis sweep"). Replace the estimates with the
-# pilot's measured probe times (logs/check_scale.out) before the thesis sweep; the pilot has
-# no deadline. The thread curve runs after H2O 1e8 and has run_bench.sh's own guard.
+# generated data (README, "Setting up the thesis sweep"). Each is the pilot's probe time on
+# the node (logs/scale_probe.out, START to END) with about 30 % added, plus the cost of any
+# pilot rule since dropped (README, "What changed", 2026-12-12). The thread curve runs after
+# H2O 1e8 and has run_bench.sh's own guard.
 SCALE_STAGES = {2: [("h2o1e8", "sw-h2o-1e8"), ("rmat24u", "sw-rmat-24-uniform"),
                     ("rmat24m", "sw-rmat-24-mild")],
                 3: [("snapyt", "sw-snap-youtube"), ("wd1000", "sw-wd1000"),
                     ("h2o1e9", "sw-h2o-1e9"), ("rmat24g", "sw-rmat-24-graph500")]}
-SCALE_EST_MIN = {"h2o1e8": 60, "rmat24u": 300, "rmat24m": 300, "snapyt": 60, "wd1000": 180,
-                 "h2o1e9": 360, "rmat24g": 300}
+SCALE_EST_MIN = {"h2o1e8": 20, "rmat24u": 40, "rmat24m": 40, "snapyt": 75, "wd1000": 120,
+                 "h2o1e9": 240, "rmat24g": 40}
 # The pilot's prescreen rows: a copy of its prescreen/ dir, made by hand when the thesis run
 # dir is set up (README). The tier gate estimates each tier's prescreen from them, since the
 # pilot ran every probe on the same node. Absent in the pilot, whose estimates are then 0.
