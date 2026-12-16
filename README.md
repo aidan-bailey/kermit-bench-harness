@@ -324,6 +324,44 @@ No `PILOT` marker. Then, in `T`:
 3. Write `DEADLINE` (a unix time, or `0`).
 4. `scripts/build.sh > logs/build.log 2>&1`, then launch as above.
 
+## The over-limit re-run (KERMI-3, the user, 2026-12-16)
+
+The thesis sweep kept `MATERIALIZE_MAX_BYTES` at 64 GiB throughout, so four queries whose
+answers are larger recorded no `materialize`: Nemo, which counts only by materializing, ran
+nothing on them, and the kermit cells' `materialize` was skipped. They are R-MAT uniform-s16
+`path3` (73 GB), Oxford zipf-s6 `six-way` (146 GB), WatDiv `q0005` (167 GB) and R-MAT
+graph500-s12 `path3` (160 GB). The re-run measures them once at 192 GiB
+(`over_limit.OVER_LIMIT_BYTES`), as single-run side probes: Nemo's four first, then each
+kermit cell's. It has a run dir of its own, so the sweep's dataset keeps one limit, and every
+probe row records `materialize_max_bytes`.
+
+- **graph500-s12 `path3` is Nemo's alone.** A kermit cell materializes into one `Tuples`
+  batch, which holds at most 2^32 - 1 rows (`RowId` is `u32`), and the query has 4,989,402,276
+  answers. `over_limit.py steps` lists the four skips with that reason.
+- **Placement `preferred`** for every step: serial's CPUs, memory on node 0 but allowed to
+  spill to node 1. A kermit cell's batch grows by doubling, and a row wider than 4 sorts into
+  a second buffer, so `q0005` peaks near 330 GiB, close to node 0's 384 GiB.
+- **Watchdog 3600 s** (`over_limit.sh`'s `PROBE_TIMEOUT`): a materialize of 4e9 answers prints
+  nothing for minutes, past `sweep.watchdog_s`.
+
+On the node, beside the thesis run dir (`T`), make the re-run's (`O`); `scripts/` and
+`README.md` come from the harness at this section's commit:
+
+    mkdir -p "$O"/logs "$O"/bin && cd "$T"
+    cp -a .gitignore README.md COMMIT scripts "$O"/
+    cp -al src "$O"/src
+    ln "bin/kermit-$(cut -c1-7 COMMIT)" "$O"/bin/
+    cp -a logs/build.log "$O"/logs/        # environment.sh reads the build's provenance
+
+Then, in `O`: `uv run -q --with pyyaml python -I scripts/over_limit.py stage "$T"`, which
+writes `<name>-ol` (calib and the query, hard links into `T`'s `<name>-pre`), and launch:
+
+    nix shell nixpkgs#numactl nixpkgs#uv nixpkgs#python3 -c sh -c 'echo 1000 > /proc/self/oom_score_adj \
+      && exec setsid nohup scripts/over_limit.sh >> logs/chain.log 2>&1 < /dev/null' & disown
+
+The results are `side/probe.jsonl`, labels `ol-a<attempt>`. Bring back with the rsync under
+"Launch" (Bring back).
+
 ## What changed from the prepared sweep
 
 - **LUBM demoted to 1 replicate (the user, 2026-11-10),** no extra replicates 4–5, for the

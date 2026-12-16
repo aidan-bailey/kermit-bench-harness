@@ -181,6 +181,33 @@ def test_probe_passes_the_materialize_limit(monkeypatch, tmp_path):
         assert cmd.index("probe") < i  # a flag of the subcommand, after `probe <bench>`
 
 
+def test_probe_takes_another_limit_and_records_it(monkeypatch, tmp_path):
+    """`--materialize-max-bytes` (the over-limit re-run, KERMI-3) reaches every `bench probe`,
+    the single-query retries included, and every row records the limit it ran under; without
+    it the limit and the rows' record are sweep.MATERIALIZE_MAX_BYTES."""
+    import probe
+    from sweep import MATERIALIZE_MAX_BYTES
+    seen = []
+
+    def fake_invoke(kermit, bench, cell, opt, flags, only, timeout, report, mat_max=None):
+        seen.append(mat_max)
+        return [], {"exit": -9, "timed_out": False, "wall_s": 1.0, "max_rss_mb": 1.0,
+                    "wrong": False, "panicked": False, "tail": ""}
+
+    monkeypatch.setattr(probe, "invoke", fake_invoke)
+    monkeypatch.setattr(probe, "bench_queries", lambda bench: ["calib", "q1"])
+    for label, extra, want in (("a", ["--materialize-max-bytes", str(192 * 2**30)], 192 * 2**30),
+                               ("b", [], MATERIALIZE_MAX_BYTES)):
+        out = tmp_path / f"{label}.jsonl"
+        monkeypatch.setattr(sys, "argv", ["probe.py", "kermit", "sw-wd-ol", "nemo", "cost-based",
+                                          str(out), "--label", label, *extra])
+        probe.main()
+        rows = [json.loads(l) for l in out.read_text().splitlines()]
+        assert rows and all(r["materialize_max_bytes"] == want for r in rows)
+    # Per label: the whole-benchmark invocation (calib killed), then q1 alone.
+    assert seen == [192 * 2**30] * 2 + [MATERIALIZE_MAX_BYTES] * 2
+
+
 def test_shell_scripts_read_the_limits_from_sweep():
     """prescreen.sh's default watchdog is sweep.QUERY_TIMEOUT_S, not a literal; run_bench.sh
     passes sweep.MATERIALIZE_MAX_BYTES to every `bench run`; R-MAT's watchdog stays the longer."""
@@ -203,7 +230,7 @@ def test_probe_defaults_to_the_benchmarks_watchdog(monkeypatch, tmp_path):
     class Stop(Exception):
         pass
 
-    def fake_invoke(kermit, bench, cell, opt, flags, only, timeout, report):
+    def fake_invoke(kermit, bench, cell, opt, flags, only, timeout, report, **_kw):
         seen.append(timeout)
         raise Stop
 
@@ -233,7 +260,7 @@ def test_a_cell_runs_queries_another_cell_timed_out_on(monkeypatch, tmp_path):
     class Stop(Exception):
         pass
 
-    def fake_invoke(kermit, bench, cell, opt, flags, only, timeout, report):
+    def fake_invoke(kermit, bench, cell, opt, flags, only, timeout, report, **_kw):
         seen.append(only)
         raise Stop
 

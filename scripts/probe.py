@@ -28,7 +28,10 @@ the first one missing from the report. The remaining queries then run one per in
 invocation's single header also holds the load.
 
     python3 -I probe.py <kermit> <bench> <cell> <optimiser> <out.jsonl> --label L
-        [--arm NAME] [--arm-flags "..."] [--timeout S]
+        [--arm NAME] [--arm-flags "..."] [--timeout S] [--materialize-max-bytes N]
+
+`--materialize-max-bytes` defaults to sweep.MATERIALIZE_MAX_BYTES; only the over-limit re-run
+(over_limit.sh) passes another, and every row records the limit it ran under.
 
 Appends one JSON object per query to out.jsonl. A rerun skips (label, bench, cell,
 optimiser, arm, query) keys already recorded. Exit 3 if any query returned a wrong count or
@@ -112,12 +115,13 @@ def on_signal(signum, _frame):
     raise SystemExit(128 + signum)
 
 
-def invoke(kermit, bench, cell, opt, flags, only, timeout, report):
+def invoke(kermit, bench, cell, opt, flags, only, timeout, report,
+           mat_max=MATERIALIZE_MAX_BYTES):
     """Runs one `bench probe`; returns (per-query header records, exit info)."""
     report.unlink(missing_ok=True)
     cmd = [kermit, "bench", "--report-json", str(report), "probe", bench,
            *(["-q", only] if only else []), *cell_args(cell, flags), "--optimiser", opt,
-           "--materialize-max-bytes", str(MATERIALIZE_MAX_BYTES), *flags]
+           "--materialize-max-bytes", str(mat_max), *flags]
     env = dict(os.environ, KERMIT_WORKSPACE=str(RUN / "src"),
                XDG_CACHE_HOME=str(RUN / "cache"), RUST_BACKTRACE="0")
     t_start = time.monotonic()
@@ -194,7 +198,9 @@ def main() -> int:
     ap.add_argument("--arm", default="default")
     ap.add_argument("--arm-flags", default="")
     ap.add_argument("--timeout", type=float, default=None)  # None: sweep.watchdog_s(bench)
+    ap.add_argument("--materialize-max-bytes", type=int, default=MATERIALIZE_MAX_BYTES)
     args = ap.parse_args()
+    mat_max = args.materialize_max_bytes
     timeout = args.timeout if args.timeout is not None else watchdog_s(args.bench)
     signal.signal(signal.SIGTERM, on_signal)
     signal.signal(signal.SIGINT, on_signal)
@@ -215,7 +221,8 @@ def main() -> int:
     # 2026-12-10: ColumnTrie was fastest on queries TreeTrie timed out on). The rule that
     # skipped such queries (2026-10-25) is gone; such a cell now runs to its own watchdog.
     base = {"label": args.label, "bench": args.bench, "cell": args.cell,
-            "optimiser": args.optimiser, "arm": args.arm, "flags": args.arm_flags}
+            "optimiser": args.optimiser, "arm": args.arm, "flags": args.arm_flags,
+            "materialize_max_bytes": mat_max}
     bad = 0
 
     def emit(rec):
@@ -251,7 +258,7 @@ def main() -> int:
     if len(todo) == len(names):
         report = work / "report.json"
         headers, info = invoke(args.kermit, args.bench, args.cell, args.optimiser, flags, None,
-                               timeout, report)
+                               timeout, report, mat_max=mat_max)
         stated = report_values(report)
         interval = {h["query"]: h["interval_s"] for h in headers if "query" in h}
         finished = [n for n in names if n in stated and n in interval]
@@ -273,7 +280,7 @@ def main() -> int:
             continue
         report = work / f"report-{name}.json"
         _, info = invoke(args.kermit, args.bench, args.cell, args.optimiser, flags, name,
-                         timeout, report)
+                         timeout, report, mat_max=mat_max)
         stated = report_values(report).get(name)
         if info["exit"] == 0 and stated:
             emit({**record_ok(name, stated, (stated["build_s"] or 0.0) + (stated["count_s"] or 0.0), "single"),
