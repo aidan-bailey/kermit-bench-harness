@@ -1,5 +1,6 @@
 """over_limit.py and over_limit.sh: the over-limit re-run (KERMI-3, 2026-12-16)."""
 
+import json
 import sys
 from pathlib import Path
 
@@ -67,3 +68,62 @@ def test_the_limit_holds_every_answer_and_the_script_passes_it():
     assert '--materialize-max-bytes "$MAT_MAX"' in sh and "over_limit.py limit" in sh
     assert "pin.sh preferred $PY scripts/probe.py" in sh
     assert "CHAIN_EXIT=" in sh  # host_sampler.py stops on it
+
+
+def probe_row(bench, query, cell, label, status="verified", mat=10.0, rss_mb=2048.0):
+    return {"label": label, "bench": bench, "cell": cell, "optimiser": "cost-based",
+            "arm": "default" if cell == "nemo" else "mat", "query": query, "status": status,
+            "count_s": 1.0, "materialize_s": mat, "answer_rows": 7, "max_rss_mb": rss_mb}
+
+
+def fake_rerun(run: Path) -> None:
+    """A re-run dir: calib rows, a contended first attempt redone, a row of another label,
+    and over_limit.sh's SKIP line for a cell the batch limit rules out."""
+    rows = [probe_row("sw-wd-ol", "calib", "nemo", "ol-a1"),
+            probe_row("sw-wd-ol", "q0005", "nemo", "ol-a1", mat=3.0),
+            probe_row("sw-wd-ol", "q0005", "tree", "ol-a1", mat=99.0),
+            probe_row("sw-wd-ol", "q0005", "tree", "ol-a2", mat=9.0, rss_mb=3 * 1024),
+            probe_row("sw-wd-ol", "q0005", "hash", "side-r1-a1", mat=1.0),
+            probe_row("sw-rmat-graph500-s12-ol", "path3", "nemo", "ol-a1")]
+    (run / "side").mkdir(parents=True)
+    (run / "side/probe.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    (run / "logs").mkdir()
+    (run / "logs/chain.log").write_text(
+        "RUN sw-wd-ol-tree 2026-12-16T15:23:33+01:00 load 0.87 busy 0.02 attempt 1\n"
+        f"SKIP sw-rmat-graph500-s12-ol tree: path3: {G500} answers, over a Tuples batch's "
+        "4294967295 rows\nCHAIN_EXIT=0 2026-12-16T16:47:34+01:00\n")
+
+
+def test_results_keep_the_latest_attempt_and_the_skips(tmp_path):
+    import over_limit
+    fake_rerun(tmp_path)
+    res = over_limit.results(tmp_path)
+    assert sorted(res) == [("sw-rmat-graph500-s12", "path3"), ("sw-wd", "q0005")]
+    wd = res[("sw-wd", "q0005")]
+    assert sorted(wd) == ["nemo", "tree"]  # no calib, no row of another label
+    assert (wd["tree"]["label"], wd["tree"]["materialize_s"]) == ("ol-a2", 9.0)
+    g500 = res[("sw-rmat-graph500-s12", "path3")]
+    assert g500["tree"] == {"status": "skipped",
+                            "reason": f"{G500} answers, over a Tuples batch's 4294967295 rows"}
+    assert over_limit.results(tmp_path / "missing") == {}
+
+
+def test_table_puts_nemo_first_in_gib_and_names_every_cell(tmp_path):
+    import over_limit
+    fake_rerun(tmp_path)
+    lines = over_limit.table(over_limit.results(tmp_path))
+    g = lines.index("  rmat-graph500-s12/path3: 7 answers")
+    w = lines.index("  wd/q0005: 7 answers")
+    assert [l.split()[0] for l in lines[w + 1:w + 6]] == ["nemo", "tree", "column", "hash", "index"]
+    assert "materialize      9.0 s" in lines[w + 2] and "peak    3.0 GiB" in lines[w + 2]
+    assert lines[w + 3] == "    column  not run"
+    assert lines[g + 2] == f"    tree    skipped: {G500} answers, over a Tuples batch's 4294967295 rows"
+
+
+def test_imports_without_pyyaml(monkeypatch):
+    """analyse.py imports over_limit on a python3 without PyYAML."""
+    import importlib
+    monkeypatch.setitem(sys.modules, "yaml", None)  # `import yaml` raises ImportError
+    for mod in ("over_limit", "stage"):
+        monkeypatch.delitem(sys.modules, mod, raising=False)
+    assert hasattr(importlib.import_module("over_limit"), "results")

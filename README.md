@@ -360,7 +360,18 @@ writes `<name>-ol` (calib and the query, hard links into `T`'s `<name>-pre`), an
       && exec setsid nohup scripts/over_limit.sh >> logs/chain.log 2>&1 < /dev/null' & disown
 
 The results are `side/probe.jsonl`, labels `ol-a<attempt>`. Bring back with the rsync under
-"Launch" (Bring back).
+"Launch" (Bring back), into the thesis run's sibling `<run>-overlimit` on the dev host, where
+`analyse.py` finds it (`OVERLIMIT_RUN` names another dir). It prints a table per workload
+after the engine tables, and Nemo's exclusions it measured say so; its single runs stay out
+of every Criterion median and geomean (the user, 2026-12-16, option A).
+
+**Outcome (2026-12-16, 13:07–16:47):** `CHAIN_EXIT=0`, 16 probes verified on their first
+attempt, contention at most 0.06; graph500-s12 path3 skipped on the 4 kermit cells as planned.
+Nemo materializes 2.9–3.3x faster than the best kermit cell; the kermit cells peak at
+1.9–2.1x the answer's raw size (rows x variables x 8 B) and 3.9–16x Nemo's peak RSS. Their
+count times match the sweep's side probes within 2% in 21 of 24 pairs (cell x query x the
+sweep's `default` or `mat` arm), though the placement differs; the outliers are column on
+q0005 (+5.5%, both arms) and hash on six-way against `mat` (−4.8%).
 
 ## What changed from the prepared sweep
 

@@ -62,6 +62,11 @@ timed steps; run it niced.
   - one space per unit across replicates;
   - a build-mode arm's space equals its base unit's, since the BuildMode rule pins contents
     and capacities.
+- The over-limit re-run (KERMI-3, the user, 2026-12-16, option A): the materialize runs the
+  sweep's limit skipped, measured once each in a run dir of its own (over_limit.py), read
+  from `OVERLIMIT_RUN`, by default the run dir's sibling `<run>-overlimit` when it exists. Each
+  workload it covers gets a table of its own after the engine tables, and an engine's
+  exclusion it measured says so. Its single runs never join a Criterion median or a geomean.
 
     nice -n 19 python3 -I scripts/analyse.py [--tag wd,lubm,...]
 """
@@ -72,6 +77,7 @@ import argparse
 import collections
 import json
 import math
+import os
 import re
 import statistics
 import sys
@@ -80,6 +86,11 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from sweep import (BENCH_DIR, CELLS, ENGINES, INDEX, OPTS, PAPER, PAPER_ABLATION, PILOT, PLAN_PARTS, RUN,  # noqa: E402
                    SAMPLES, SCHEMA, WORKLOAD_TIER, base_bench, is_k_arm, tag_of)
+import over_limit  # noqa: E402
+
+# The over-limit re-run's outcome, {} without one (the docstring's last bullet).
+OL_RUN = Path(os.environ.get("OVERLIMIT_RUN", RUN.parent / f"{RUN.name}-overlimit"))
+over_limit_rows = over_limit.results(OL_RUN) if OL_RUN.is_dir() else {}
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--tag", default="wd,lubm,h2o,snap,job,ox,rmat,lsqb")
@@ -400,10 +411,18 @@ for tag in tags:
         print("\n".join(lines))
     if (RUN / "queries.json").exists() and tag in sets:
         for eng in ENGINES:
-            ex = [(b.removeprefix("sw-"), q, why) for b, v in sets[tag]["benches"].items()
+            ex = [(b.removeprefix("sw-"), q, why + ("; measured in the over-limit re-run below" if
+                   over_limit_rows.get((b, q), {}).get(eng, {}).get("status") == "verified" else ""))
+                  for b, v in sets[tag]["benches"].items()
                   for q, why in v["engines"][eng]["excluded"].items() if why != "not run"]
             if ex:
                 print(f"  {eng} excluded, cost-based ({len(ex)} q; the shared cells ran them):" + listed(ex))
+    ol = {k: v for k, v in over_limit_rows.items() if tag_of(k[0]) == tag}
+    if ol:
+        print(f"\n=== {tag}: over-limit re-run ({OL_RUN.name}): materialize at "
+              f"{over_limit.OVER_LIMIT_BYTES / 2**30:.0f} GiB, one `bench probe` each (NOT Criterion), "
+              "placement `preferred`")
+        print("\n".join(over_limit.table(ol)))
 
 
 

@@ -13,6 +13,10 @@ A kermit cell materializes into one `Tuples` batch, which holds at most RowId::M
 (kermit-iters: `RowId` is u32), so a query with more answers is Nemo's alone; the steps list
 names each such skip.
 
+analyse.py reads the outcome through `results` and `table`: one table per workload, beside
+the sweep's own, never pooled into its Criterion medians (the user, 2026-12-16, option A).
+PyYAML is imported only where staging needs it, since analyse.py runs on a python3 without it.
+
     python3 -I over_limit.py stage <thesis run dir>  # <name>-ol: calib + the query
     python3 -I over_limit.py steps                    # bench, cell, arm, flags (or SKIP, reason)
     python3 -I over_limit.py limit                    # OVER_LIMIT_BYTES
@@ -20,13 +24,13 @@ names each such skip.
 
 from __future__ import annotations
 
+import collections
+import json
+import re
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import yaml  # noqa: E402
-
-from stage import write_bench  # noqa: E402
 from sweep import BENCH_DIR, CALIB  # noqa: E402
 
 # (the sweep's benchmark, query): answers x variables x 8 B, from the sweep's prescreen.
@@ -51,6 +55,8 @@ def ol_bench(name: str) -> str:
 def stage(source_run: Path) -> None:
     """Writes <name>-ol for each query: the sweep's calib query and the query, with the
     relations of the sweep's <name>-pre (hard links into the source run's cache)."""
+    import yaml
+    from stage import write_bench
     for name, query in QUERIES:
         src = source_run / "cache/kermit/benchmarks" / f"{name}-pre"
         d = yaml.safe_load((src / "benchmark.yml").read_text())
@@ -64,6 +70,7 @@ def stage(source_run: Path) -> None:
 
 
 def expected_rows(name: str, query: str) -> int:
+    import yaml
     d = yaml.safe_load((BENCH_DIR / ol_bench(name) / "benchmark.yml").read_text())
     return int(next(q["expected"] for q in d["queries"] if q["name"] == query))
 
@@ -81,6 +88,45 @@ def steps() -> list[tuple[str, str, str, str]]:
             else:
                 out.append((ol_bench(name), cell, "mat", "--materialize"))
     return out
+
+
+def results(run: Path) -> dict[tuple[str, str], dict[str, dict]]:
+    """(the sweep's benchmark, query) -> cell -> the latest attempt's row in
+    <run>/side/probe.jsonl (labels `ol-a<attempt>`), or, for a cell over_limit.sh skipped,
+    {"status": "skipped", "reason": ...} from its SKIP line in logs/chain.log."""
+    out, attempt = collections.defaultdict(dict), {}
+    probes, log = run / "side/probe.jsonl", run / "logs/chain.log"
+    for line in probes.read_text().splitlines() if probes.exists() else []:
+        r = json.loads(line)
+        m = re.fullmatch(r"ol-a(\d+)", r["label"])
+        k = (r["bench"].removesuffix("-ol"), r["query"], r["cell"])
+        if m and r["query"] != CALIB and int(m[1]) > attempt.get(k, 0):
+            attempt[k] = int(m[1])
+            out[k[:2]][k[2]] = r
+    # steps() writes a skip's reason as "<query>: <why>".
+    for line in log.read_text().splitlines() if log.exists() else []:
+        if m := re.fullmatch(r"SKIP (\S+) (\S+): ([^:]+): (.*)", line):
+            out[(m[1].removesuffix("-ol"), m[3])][m[2]] = {"status": "skipped", "reason": m[4]}
+    return dict(out)
+
+
+def table(res: dict[tuple[str, str], dict[str, dict]]) -> list[str]:
+    """analyse.py's lines for `results` (or part of it): per query its answers, then per cell,
+    Nemo first, the one probe's materialize and count seconds and its peak RSS in GiB
+    (probe.py's `max_rss_mb` is ru_maxrss / 1024, so MiB)."""
+    lines = []
+    for (bench, query), cells in sorted(res.items()):
+        ans = next((r["answer_rows"] for r in cells.values() if r["status"] == "verified"), None)
+        lines.append(f"  {bench.removeprefix('sw-')}/{query}: "
+                     + (f"{ans:,} answers" if ans is not None else "no verified row"))
+        for cell in ("nemo", *KERMIT_CELLS):
+            r = cells.get(cell, {"status": "not run"})
+            if r["status"] == "verified":
+                lines.append(f"    {cell:7} materialize {r['materialize_s']:8.1f} s   count "
+                             f"{r['count_s']:7.1f} s   peak {r['max_rss_mb'] / 1024:6.1f} GiB")
+            else:
+                lines.append(f"    {cell:7} {r['status']}" + (f": {r['reason']}" if "reason" in r else ""))
+    return lines
 
 
 def main() -> int:
