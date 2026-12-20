@@ -750,6 +750,14 @@ and `check_scale.py` run on it with `SWEEP_RUN` set.
     (`duckdb_rerun.tables`, whose comparison with another run is now optional).
   - `duckdb_rerun.py plan` keeps a v9 sweep's `end-to-end planning` steps as they are.
   - `duckdb_rerun_smoke.sh` takes the staged benchmark from `SMOKE_FROM` and probes Nemo too.
+- **The thread curve in `analyse.py` (2026-12-20, KERMI-7).** With `h2o` in `--tag` (the
+  default), `analyse.py` prints the threads stage from `plan-threads.tsv`'s own steps: per build
+  mode (TreeTrie and HashTrie `parallel:N`, HashTrie `presized:N`) the Criterion `build` median at
+  each N against its serial unit (the default build, or `rt` for `presized:N`), and the space
+  across N. Before, the KERMI-3 thread figures were read by hand from the step logs. On the
+  first thesis sweep it prints TreeTrie 33.6 s serial to 13.3 s at N = 16, HashTrie
+  `parallel:N` 154-94 s against 67.6 s serial, and `presized:N` 38.1-13.5 s against `rt`'s
+  41.6 s, with the space the same at every N. The rest of its output is unchanged.
 - **Per-node memory in the host samples (2026-12-20, KERMI-5).** `host_sampler.py` appends each
   NUMA node's used memory and page cache in MiB (`node<N>_used_mib`, `node<N>_file_mib`) to every
   sample, one read of `/sys/devices/system/node/node<N>/meminfo` per node per window, no root.

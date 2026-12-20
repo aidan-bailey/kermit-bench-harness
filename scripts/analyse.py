@@ -55,6 +55,11 @@ timed steps; run it niced.
   crossover and their ratio, and the pairs where one cell won both phases); WatDiv under
   cardinality against cost-based (prescreen/cardinality.jsonl, single runs); LSQB as a
   workload (`--tag lsqb`).
+- The thread curve (KERMI-7; with `h2o` in `--tag`): from plan-threads.tsv's own steps, H2O
+  1e8 q5's build per build mode (TreeTrie and HashTrie `parallel:N`, HashTrie `presized:N`)
+  at each N of sweep.THREADS, against its serial unit (the default build, or `rt` for
+  presized:N), and its space across N (a build mode must reproduce its unit's). Its steps
+  join no other table and no schema count.
 - Integrity checks, which reports from v6 on make free:
   - every report and verified probe row at the run's schema, the version most of its rows
     have: v8 for the first thesis sweep, `sweep.SCHEMA` (v9) for a sweep at this harness.
@@ -101,7 +106,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from sweep import (BENCH_DIR, CELLS, ENGINES, INDEX, OPTS, PAPER, PAPER_ABLATION, PILOT, PLAN_PARTS, RUN,  # noqa: E402
-                   SAMPLES, SCHEMA, WORKLOAD_TIER, base_bench, is_k_arm, tag_of)
+                   SAMPLES, SCHEMA, THREADS, WORKLOAD_TIER, base_bench, is_k_arm, tag_of)
 import duckdb_rerun  # noqa: E402
 import over_limit  # noqa: E402
 
@@ -642,10 +647,65 @@ def cardinality_table():
             f"{c}/tree {gm([counts[(opt, c)][q] / counts[(opt, 'tree')][q] for q in qs]):.2f}" for c in CELLS if c != "tree"))
 
 
+# The thread curve's build modes (make_plan.py threads): (cell, arm prefix, label), each
+# measured at sweep.THREADS against the serial unit whose contents and capacities it must
+# reproduce: the default build, or for presized:N the serial build at root-capacity=tuples.
+THREAD_MODES = (("tree", "p", "default", "TreeTrie parallel:N"),
+                ("hash", "p", "default", "HashTrie parallel:N"),
+                ("hash", "ps", "rt", "HashTrie presized:N"))
+
+
+def threads_table():
+    """The thread curve (KERMI-7): H2O 1e8 q5's build per build mode against N, from the
+    stage's own steps (plan-threads.tsv, which sweep.PLAN_PARTS leaves out of every other
+    table), read as the timed steps are: a finished step's report, its Criterion `build`
+    median and its exact `space`. One replicate, under the placement pin.sh gives N (N <= 4
+    one socket, 8 every physical core with interleaved memory, 16 every logical CPU)."""
+    rows = [l.rstrip("\n").split("\t") for l in (RUN / "plan-threads.tsv").open() if l.strip()]
+    unit, done = {}, 0  # (cell, arm) -> (build ns or None, space bytes or None)
+    for sid, _, bench, query, cell, _, _, _, arm, _, _ in rows:
+        log, rp = RUN / "logs/steps" / f"{sid}.log", RUN / "reports" / f"{sid}.json"
+        if not (log.exists() and rp.exists()
+                and log.read_text().rstrip().splitlines()[-1].startswith("END rc=0")):
+            continue
+        done += 1
+        for r in json.loads(rp.read_text()):
+            unit[(cell, arm)] = (
+                next((crit.get((g["group"], g["function"])) for g in r["criterion_groups"]
+                      if g["function"] == "build"), None),
+                next((e["value"] for e in r["values"] if e["metric"] == "space"), None))
+    if not rows:
+        return
+    print(f"\n=== threads: {base_bench(rows[0][2]).removeprefix('sw-')} {rows[0][3]}, build against N (thread curve, "
+          f"plan-threads.tsv: {done} of {len(rows)} steps; one replicate, Criterion median; "
+          "N <= 4 on one socket, 8 on every core, 16 on every logical CPU)")
+    print(f"  {'build mode':22} {'serial':>9}" + "".join(f"{'N = ' + str(n):>18}" for n in THREADS))
+    spaces = []
+    for cell, prefix, base_arm, label in THREAD_MODES:
+        base_build, base_space = unit.get((cell, base_arm), (None, None))
+        line = f"  {label:22} {ft(base_build) if base_build else '-':>9}"
+        differ = []
+        for n in THREADS:
+            b, sp = unit.get((cell, f"{prefix}{n}"), (None, None))
+            line += f"{(ft(b) + (f' {b / base_build:5.2f}x' if base_build else '')) if b else '-':>18}"
+            if sp is not None and base_space is not None and sp != base_space:
+                differ.append(f"N = {n} {sp / 2**30:.2f} GiB")
+        print(line)
+        if base_space is not None:
+            spaces.append(f"{label} {base_space / 2**30:.2f} GiB" + (
+                f", but {', '.join(differ)}" if differ else ", the same at every N"))
+    print("  serial: the default build, or for presized:N the serial build at root-capacity=tuples "
+          "(`rt`); ratio = N threads / serial")
+    if spaces:
+        print("  space: " + "; ".join(spaces))
+
+
 if (RUN / "ksweep.json").exists():
     ksweep_table()
 if "wd" in tags:
     cardinality_table()
+if "h2o" in tags and (RUN / "plan-threads.tsv").exists():
+    threads_table()
 
 side = RUN / "side/probe.jsonl"
 if side.exists():
