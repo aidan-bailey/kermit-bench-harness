@@ -391,6 +391,38 @@ def test_the_all_levels_guard_reads_the_pilots_default_hash_rows(tmp_path):
         (len(tier2) * PROBE_START_S + 600.0 * len(reading)) / 60, 1)
 
 
+def test_a_later_sweeps_prescreen_matches_every_probe_under_its_own_arm(tmp_path):
+    """The second thesis sweep's gate reads the first sweep's prescreen (KERMI-19), whose rows
+    name every arm as the probes do: its `all-levels` rows serve the `all-levels` guard (not
+    its `keys` default's, as through PILOT_ARMS) and its `paper16*` rows the paper guards.
+    The pilot's rows still map through PILOT_ARMS when they have none under the probe's arm."""
+    from sweep import PAPER, PAPER_ABLATION
+    key = {"label": "pre", "bench": "sw-wd-pre", "cell": "hash", "optimiser": "cost-based",
+           "query": "q1", "status": "verified"}
+    rows = [{**key, "arm": "default", "interval_s": 1.0},
+            {**key, "arm": "all-levels", "interval_s": 600.0},
+            *({**key, "arm": guard, "interval_s": 30.0} for _, guard, _ in (PAPER, *PAPER_ABLATION))]
+    (tmp_path / "probe.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    for tier in (1, 2, 3):
+        mine = [p for p in probes(tier) if (p.bench, p.cell, p.opt) == ("sw-wd-pre", "hash", "cost-based")]
+        want = sum({"default": 1.0, "all-levels": 600.0}.get(p.arm, 30.0) for p in mine
+                   if p.arm in {r["arm"] for r in rows})
+        assert prescreen_minutes(tier, tmp_path) == round(
+            (len(probes(tier)) * PROBE_START_S + want) / 60, 1), tier
+    # The same configurations under the pilot's names: each guard reads its alias.
+    pilot = tmp_path / "pilot"
+    pilot.mkdir()
+    rows = [{**key, "arm": "default", "interval_s": 600.0},
+            *({**key, "arm": guard.replace("paper16", "paper8"), "interval_s": 30.0}
+              for _, guard, _ in (PAPER, *PAPER_ABLATION))]
+    (pilot / "probe.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    tier2 = probes(2)
+    mine = [p for p in tier2 if (p.bench, p.cell, p.opt) == ("sw-wd-pre", "hash", "cost-based")]
+    want = sum(600.0 if p.arm in ("default", "all-levels") else 30.0 for p in mine
+               if p.arm in ("default", "all-levels") or p.arm.startswith("paper16"))
+    assert prescreen_minutes(2, pilot) == round((len(tier2) * PROBE_START_S + want) / 60, 1)
+
+
 def test_scale_probes_raise_duckdbs_memory_limit_only():
     """DuckDB's 8 GB default made it spill at H2O 1e9 (KERMI-1 pilot): the scale probes give
     it 320 GB, which fits under socket 0's memory binding beside kermit's loaded relations.

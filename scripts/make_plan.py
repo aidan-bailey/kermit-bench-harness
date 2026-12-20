@@ -75,11 +75,14 @@ outermost, so the deadline guard cuts the last replicate first.
   2026-11-05: option A, every engine pair measured directly), once, cost-based, on every
   benchmark with a cost-based Criterion set:
   - every kermit cell measures what the engines are compared on, as two units
-    (sweep.KERMIT_ENGINE_UNITS): `e2e` (`end-to-end`, DuckDB's pair) and `mat`
+    (sweep.KERMIT_ENGINE_UNITS): `e2e` (`end-to-end planning`, DuckDB's pair) and `mat`
     (`materialize`, Nemo's pair, guarded by the prescreen's `materialize` probe), the
     shared cells on the shared Criterion set and the index cell on its own;
-  - DuckDB (`end-to-end`) and Nemo (`build materialize space`) on their own sets
-    (`<name>-cb-duckdb`, `<name>-cb-nemo`);
+  - DuckDB (`end-to-end planning`) and Nemo (`build materialize space`) on their own sets
+    (`<name>-cb-duckdb`, `<name>-cb-nemo`). `planning` (report v9, KERMI-19) is each side's
+    query from text to plan, which neither side's `end_to_end` holds, so analyse.py can
+    compare `end_to_end` and `end_to_end + planning`. The first thesis sweep (v8) measured
+    `end-to-end` alone;
   - its side timing: `bench probe` with `--materialize` for every kermit cell's side set
     (arm `mat`) and for Nemo, and without it for DuckDB.
   `build`, `iteration` and `space` of the kermit cells, which Nemo's are compared with too,

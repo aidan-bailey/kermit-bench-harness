@@ -53,3 +53,35 @@ def test_a_side_query_whose_materialize_guard_timed_out_costs_its_watchdog(tmp_p
     assert mat == {"tree": round(1.1 * (CALIB_S + DESCRIBE_S) / 60 + 0.05, 2),
                    "column": round(1.1 * (CALIB_S + DESCRIBE_S) / 60 + 0.05, 2),
                    "hash": round(1.1 * (CALIB_S + QUERY_TIMEOUT_S) / 60 + 0.05, 2)}
+
+
+def test_the_engine_phase_measures_planning_beside_end_to_end(tmp_path):
+    """From report v9 (KERMI-19) DuckDB's step and every kermit cell's `e2e` unit measure
+    `end-to-end planning`, so analyse.py can add each side's planning; Nemo's and the `mat`
+    units' metrics are unchanged. Each step's estimate holds one `planning` function per
+    query (sweep.query_seconds)."""
+    from sweep import ENGINES, KERMIT_ENGINE_UNITS, query_seconds
+    assert ENGINES == {"duckdb": "end-to-end planning", "nemo": "build materialize space"}
+    assert KERMIT_ENGINE_UNITS == {"e2e": "end-to-end planning", "mat": "materialize"}
+    times = {"build_s": 0.5, "count_s": 0.2, "interval_s": 2.0}
+    rows = [row(cell, "default", q, **({"interval_s": CALIB_S} if q == CALIB else times))
+            for cell in (*CELLS, "index", "duckdb") for q in (CALIB, "q1")]
+    (tmp_path / "prescreen").mkdir()
+    (tmp_path / "prescreen/probe.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    steps = []
+    for tier, part in ((1, "t1"), (2, "t2")):
+        s = run("select_queries.py", tmp_path, "--tier", str(tier))
+        assert s.returncode == 0, s.stdout + s.stderr
+        p = run("make_plan.py", tmp_path, "--part", part)
+        assert p.returncode == 0, p.stdout + p.stderr
+        steps += [line.split("\t") for line in p.stdout.splitlines()]
+    engines = {(f[4], f[8]): f for f in steps if f[1] == "engines"}
+    assert {k: f[6] for k, f in engines.items() if k[1] != "mat"} == {
+        ("tree", "e2e"): "end-to-end planning", ("column", "e2e"): "end-to-end planning",
+        ("hash", "e2e"): "end-to-end planning", ("index", "e2e"): "end-to-end planning",
+        ("duckdb", "default"): "end-to-end planning"}
+    # n = 20: the plan's run dir has no PILOT marker (this process's sweep.SAMPLES may be the
+    # pilot's 10, read from the harness's own dir).
+    est = round(1.1 * (CALIB_S + query_seconds(times, "end-to-end planning", n=20)) / 60 + 0.05, 2)
+    assert float(engines[("tree", "e2e")][-1]) == est
+    assert est > round(1.1 * (CALIB_S + query_seconds(times, "end-to-end", n=20)) / 60 + 0.05, 2)

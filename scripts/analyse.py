@@ -15,7 +15,11 @@ timed steps; run it niced.
   like-for-like pairs only: DuckDB's `end_to_end` against every kermit cell's `e2e` unit,
   Nemo's `build` and `space` against the replicates' default units, and its `materialize`
   against the `mat` units; plus the queries each engine was excluded from. Their `plan` is
-  the shared cells' V and is checked with it.
+  the shared cells' V and is checked with it. From report v9 on (the second thesis sweep,
+  KERMI-19) DuckDB's and the `e2e` units' steps also measure `planning`, which neither
+  side's `end_to_end` holds, and a second table per workload sets DuckDB against each cell
+  without planning and with each side's added (query in, answers out), with the fastest of
+  the five both ways and `planning` per unit (duckdb_rerun.tables' layout).
 - The `al` arm (HashTrie `--ds-layout-levels all`) reads against the hash cell's default,
   `keys` since 2026-12-10 (sweep.HASH_LEVELS): its ratio is `all` / `keys`. The pilot ran
   the reverse, a `ky` arm against an `all` default.
@@ -52,10 +56,13 @@ timed steps; run it niced.
   cardinality against cost-based (prescreen/cardinality.jsonl, single runs); LSQB as a
   workload (`--tag lsqb`).
 - Integrity checks, which reports from v6 on make free:
-  - every report and verified probe row at `sweep.SCHEMA` (v8). Every step runs one binary,
-    so a row at another version came from another binary: a v7 row is metric-compatible
-    (v8 changed no metric) but was built from older code and an older toolchain, and a v6
-    `iteration` includes the join's per-query setup, so neither may join a v8 median;
+  - every report and verified probe row at the run's schema, the version most of its rows
+    have: v8 for the first thesis sweep, `sweep.SCHEMA` (v9) for a sweep at this harness.
+    Every step runs one binary, so a row at another version came from another binary: a v7
+    row is metric-compatible with v8 (v8 changed no metric) but was built from older code
+    and an older toolchain, a v6 `iteration` includes the join's per-query setup, and a v8
+    DuckDB time includes a copy and planning that v9's does not, so none may join a median
+    of a later version;
   - one plan per (optimiser, query) across cells, arms and replicates (the planner reads
     the catalog, never the structure); the index cell's `plan` is the reordered plan V'
     (`ProbeKeys`), so its plans are checked apart, one per (optimiser, query) as well;
@@ -69,8 +76,8 @@ timed steps; run it niced.
   exclusion it measured says so. Its single runs never join a Criterion median or a geomean.
 
 - The DuckDB re-run (KERMI-18, the user, 2026-12-20): at v8 DuckDB's timed `build` copies every
-  index's rows and prepares its statement, so the sweep's DuckDB times are too high, and its
-  table says so. The re-run (duckdb_rerun.py) measured DuckDB and the kermit cells'
+  index's rows and prepares its statement, so the first sweep's DuckDB times are too high, and
+  its table says so (a v9 run's does not). The re-run (duckdb_rerun.py) measured DuckDB and the kermit cells'
   `end_to_end` again with a v9 binary, with `planning` as a metric of its own, in a run dir of
   its own, read from `DUCKDB_RUN`, by default the run dir's sibling `<run>-duckdb` when it
   exists. Each workload it covers gets a table after the engine tables: DuckDB against each
@@ -259,10 +266,14 @@ for p in PLAN_PARTS:
         skipped = sum(l.startswith("DEADLINE_SKIP") for l in out.read_text().splitlines()) if out.exists() else 0
         print(f"tier {PLAN_PARTS[p]} ({p}): {done} of {len(ids)} steps done, {skipped} skipped by the deadline, "
               f"{len(ids) - done - skipped} failed, killed, timed out or not reached")
-off = {v: n for v, n in schemas.items() if v != SCHEMA}
+# The schema this run's binary writes: the one most of its rows have, so the first thesis sweep
+# (v8) reads as it ran and the second (v9, sweep.SCHEMA) is checked against v9. Every step runs
+# one binary, so a row at another version is the outlier.
+run_schema = schemas.most_common(1)[0][0] if schemas else SCHEMA
+off = {v: n for v, n in schemas.items() if v != run_schema}
 print(f"schema: {sum(schemas.values())} reports and probe rows, {sum(off.values())} not at "
-      f"v{SCHEMA}" + (f" {off}: NOT from this sweep's binary, so not comparable with its numbers"
-                       if off else ""))
+      f"v{run_schema}" + (f" {off}: NOT from this sweep's binary, so not comparable with its numbers"
+                           if off else ""))
 if rerun:
     print("\n".join(duckdb_rerun.header(DR_RUN, rerun)))
 multi = sorted((k, sorted(v)) for k, v in plans.items() if len(v) > 1)
@@ -421,13 +432,25 @@ for tag in tags:
             if allq:
                 wins = collections.Counter(min([eng, *kermit], key=lambda c: unit(c, q)) for q in allq)
                 lines.append(f"    fewest ns per query ({len(allq)} q all five ran): {dict(wins)}")
-        if eng == "duckdb" and SCHEMA < duckdb_rerun.SCHEMA:
+        if eng == "duckdb" and run_schema < duckdb_rerun.SCHEMA:
             lines.append("    CAVEAT (KERMI-18): before v9 DuckDB's timed build copies every index's rows and "
                          "prepares its statement, so DuckDB's times here are too high"
                          + ("; the DuckDB re-run's table below replaces them" if rerun else ""))
     if lines:
         print(f"\n=== {tag}: external engines, cost-based (engine phase; like-for-like pairs only)")
         print("\n".join(lines))
+    # From v9 on (KERMI-19) the engine phase's DuckDB and `e2e` units also measure `planning`,
+    # which neither side's `end_to_end` holds: DuckDB against each cell with each side's
+    # planning added, in the DuckDB re-run's layout (duckdb_rerun.tables), from this run's own
+    # steps. A v8 run has no `planning` medians, so it prints nothing here.
+    own = {(metric, tag, cell, q): v for (metric, t, cell, opt, arm, q), v in med.items()
+           if t == tag and metric in ("end_to_end", "planning") and opt == "cost-based"
+           and arm == ("default" if cell == "duckdb" else "e2e")}
+    if any(k[0] == "planning" and k[2] == "duckdb" for k in own) \
+            and (pl := duckdb_rerun.tables(tag, {"med": own})):
+        print(f"\n=== {tag}: DuckDB against each cell, without planning and with each side's added "
+              f"(engine phase, report v{run_schema}; query in, answers out = end_to_end + planning)")
+        print("\n".join(pl))
     if (RUN / "queries.json").exists() and tag in sets:
         for eng in ENGINES:
             ex = [(b.removeprefix("sw-"), q, why + ("; measured in the over-limit re-run below" if

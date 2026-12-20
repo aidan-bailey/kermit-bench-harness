@@ -107,7 +107,9 @@ def plan(src: Path) -> list[list[str]]:
             for r in rotated([units[c] for c in UNIT_ORDER if c in units], i):
                 est = float(r[EST])
                 metrics = r[METRICS]
-                if phase == "engines":
+                # A v8 sweep's engine steps measured `end-to-end` alone; a v9 sweep's
+                # (KERMI-19) measure `planning` too, and their estimates include it.
+                if phase == "engines" and metrics != "end-to-end planning":
                     assert metrics == "end-to-end", r
                     metrics = "end-to-end planning"
                     est = round(est + 1.1 * criterion_queries(sets, r[BENCH], r[CELL]) * PLANNING_S / 60, 2)
@@ -210,12 +212,16 @@ def header(run: Path, res: dict) -> list[str]:
             f"v{SCHEMA}" + (f" {off}: NOT from the re-run's binary" if off else "")]
 
 
-def tables(tag: str, res: dict, sweep_median) -> list[str]:
+def tables(tag: str, res: dict, sweep_median=None) -> list[str]:
     """analyse.py's lines for one workload: DuckDB's `end_to_end` against each kermit cell's,
     all from the re-run, without planning and with each side's `planning` added; `planning`
     itself; and each unit against the sweep's own median (`sweep_median(metric, cell, q)`, None
     when the sweep has none): DuckDB's shows what the sweep's driver cost it, a kermit cell's
-    what the other binary changed."""
+    what the other binary changed. Without `sweep_median` that last line is left out: a v9
+    sweep's own engine phase (KERMI-19) passes its medians as `res["med"]` and has no other
+    run to compare with."""
+    if sweep_median is None:
+        sweep_median = lambda metric, cell, q: None  # noqa: E731
     med = res["med"]
 
     def at(metric, cell, q):

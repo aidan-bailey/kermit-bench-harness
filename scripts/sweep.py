@@ -2,10 +2,10 @@
 directory to sys.path themselves, since `python3 -I` leaves it out.
 
 The harness is the 2026-10-24 sweep's, adapted on 2026-10-27 for report schema v6 (the
-measure layer and `bench probe`), on 2026-11-02 for v7 and on 2026-11-03 for v8 (`SCHEMA`);
-README.md lists the
-changes. The design is the one the user decided for the 2026-10-24 sweep, and it is to be
-confirmed at launch:
+measure layer and `bench probe`), on 2026-11-02 for v7, on 2026-11-03 for v8 and on
+2026-12-20 for v9 (`SCHEMA`; the second thesis sweep, KERMI-19); README.md lists the changes.
+The design is the one the user decided for the 2026-10-24 sweep, and it is to be confirmed
+at launch:
 - workloads C: WatDiv, LUBM, triangle, H2O, SNAP and JOB;
 - one optimiser, cost-based (the user, 2026-11-18, for the thesis sweep and this pilot alike;
   it was cost-based and cardinality before, and `cardinality` is dropped from `OPTS`);
@@ -76,13 +76,18 @@ INDEX = "index"
 # `materialize` and `space` (it has no streamed `iteration`). DuckDB runs one thread, the
 # parallelism of kermit's joins. Their `plan` axis is the shared cells' prepared plan V
 # (Nemo follows it, DuckDB plans its own join order), so analyse.py checks it with V.
-ENGINES = {"duckdb": "end-to-end", "nemo": "build materialize space"}
+# DuckDB also measures `planning` since report v9 (KERMI-19, the user, 2026-12-20): its
+# statement is prepared in the untimed load, so `end_to_end + planning` is its query-in,
+# answer-out time. Nemo has no planning step of its own.
+ENGINES = {"duckdb": "end-to-end planning", "nemo": "build materialize space"}
 # Cells with sets of their own, drawn from the shared cost-based sets (`opt_bench(cell=...)`).
 OWN_SETS = (INDEX, *ENGINES)
 # The engine phase's kermit units (make_plan.py): every kermit cell measures the metrics the
 # engines are compared on, once, cost-based. `end-to-end` (a build plus one query) pairs with
-# DuckDB's, `materialize` with Nemo's; the latter has a prescreen guard (`materialize`).
-KERMIT_ENGINE_UNITS = {"e2e": "end-to-end", "mat": "materialize"}
+# DuckDB's, `materialize` with Nemo's; the latter has a prescreen guard (`materialize`). The
+# `e2e` unit measures `planning` beside it (report v9, KERMI-19), so analyse.py can set
+# `end_to_end` and `end_to_end + planning` against DuckDB's from one step each.
+KERMIT_ENGINE_UNITS = {"e2e": "end-to-end planning", "mat": "materialize"}
 # `--materialize-max-bytes` on every `bench probe` and `bench run` (probe.py, run_bench.sh).
 # 64 GiB since the pilot's first launch (the user, 2026-12-08): kermit's default of 4 GiB was
 # sized for the 30 GiB dev host, and in the pilot's tier-1 prescreen it skipped Nemo on
@@ -241,9 +246,14 @@ THREADS = [1, 2, 4, 8, 16]
 # The report schema the harness reads. From v7 (2026-11-02) `iteration` and `end_to_end`
 # exclude the join's per-query setup, so v7 numbers are not comparable with v6's. v8
 # (2026-11-02, external engines) adds the `system` axis and engine rows and changes no
-# metric, so a v7 row is metric-compatible but comes from an older binary than COMMIT's.
-# analyse.py flags any report or probe row at another version.
-SCHEMA = 8
+# metric, so a v7 row is metric-compatible but comes from an older binary than COMMIT's. v9
+# (kermit 3576fcb8, 2026-12-19, KERMI-18) removes DuckDB's copy of every index and its
+# planning from its timed `build`, keeps planning out of every `end_to_end`, and adds the
+# opt-in `planning` metric (`planning_s` in a probe row), so a v9 DuckDB time is not
+# comparable with a v8 one; kermit's own metrics are unchanged. The first thesis sweep ran at
+# v8 and the second at v9 (KERMI-19). analyse.py checks a run against the schema most of its
+# rows have (this one for a sweep at this harness) and flags any row at another version.
+SCHEMA = 9
 CRIT_MAX_S = 10.0
 # Prescreen watchdog. A query whose describe step (one build and one count, `bench probe`)
 # runs longer than this is killed and recorded as timed out, which excludes it. 750 s since
@@ -304,7 +314,8 @@ def query_seconds(rec: dict, metrics: str, lazy: bool = False, n: int = SAMPLES,
     - `build`: max(1, B) + max(1.2, n B);
     - `end-to-end` (one build and K = `k` queries per sample, `--queries-per-build`; the K
       sweep sets it): max(1, B + K t) + max(1.2, n (B + K t));
-    - `planning` (report v9 on; the DuckDB re-run, duckdb_rerun.py): max(1, P) +
+    - `planning` (report v9 on: the engine phase's DuckDB and `e2e` units, and the DuckDB
+      re-run, duckdb_rerun.py): max(1, P) +
       max(1.2, n P), with P (`planning_s`) the probe's single-run planning, 0 in a row from a
       binary before v9: planning takes milliseconds, so the function costs its floor;
     - `materialize`: max(1, M) + max(1.2, n M), or 1 + (n + 1)(B + M) on a fresh build per
@@ -521,10 +532,13 @@ def probes(tier: int) -> list[Probe]:
 
 
 # (cell, probe arm) -> the arm the pilot's rows name the same configuration by, for
-# prescreen_minutes: the pilot's hash cell ran `all` levels by default, which the `all-levels`
-# guard runs since the hash cell's default became `keys` (2026-12-10).
-# The pilot ran the paper unit and its ablation on 8 threads (`paper8*`): an overestimate for
-# PAPER_THREADS, whose build is faster.
+# prescreen_minutes when the rows have none under the probe's own arm: the pilot's hash cell
+# ran `all` levels by default, which the `all-levels` guard runs since the hash cell's default
+# became `keys` (2026-12-10). The pilot ran the paper unit and its ablation on 8 threads
+# (`paper8*`): an overestimate for PAPER_THREADS, whose build is faster. A later sweep's
+# prescreen (the first thesis sweep's, as the second's estimates; KERMI-19) names every arm as
+# the probes do, so its rows match under the probe's own arm and this map is never consulted:
+# through it, `all-levels` would read the `keys` default's rows.
 PILOT_PAPER_THREADS = 8
 PILOT_ARMS: dict[tuple[str, str], str] = {
     ("hash", "all-levels"): "default",
@@ -550,10 +564,12 @@ def pilot_row_seconds(r: dict, watchdog: float) -> float:
 
 
 def prescreen_minutes(tier: int, pilot: Path = PILOT_PRESCREEN) -> float:
-    """Tier `tier`'s prescreen in minutes, from the pilot's rows for the same probes (under the
-    pilot's name for the configuration, PILOT_ARMS): each query's pilot_row_seconds, and
-    PROBE_START_S per probe. 0.0 when there are no pilot rows (the pilot itself); probes
-    without rows count PROBE_START_S each and are reported on stderr."""
+    """Tier `tier`'s prescreen in minutes, from an earlier run's rows for the same probes: the
+    pilot's, or a later sweep's (README, "Setting up a second sweep"). A probe's rows are those
+    under its own arm, else under the pilot's name for the configuration (PILOT_ARMS). Each
+    query counts its pilot_row_seconds, and each probe PROBE_START_S. 0.0 when there are no
+    pilot rows (the pilot itself); probes without rows count PROBE_START_S each and are
+    reported on stderr."""
     rows = collections.defaultdict(list)
     for f in sorted(pilot.glob("*.jsonl")) if pilot.is_dir() else []:
         for line in f.read_text().splitlines():
@@ -568,7 +584,8 @@ def prescreen_minutes(tier: int, pilot: Path = PILOT_PRESCREEN) -> float:
     s, unmatched = 0.0, 0
     for p in probes(tier):
         watchdog = watchdog_s(p.bench)
-        got = rows.get((p.bench, p.cell, p.opt, PILOT_ARMS.get((p.cell, p.arm), p.arm)), [])
+        got = (rows.get((p.bench, p.cell, p.opt, p.arm))
+               or rows.get((p.bench, p.cell, p.opt, PILOT_ARMS.get((p.cell, p.arm), p.arm)), []))
         unmatched += not got
         s += PROBE_START_S + sum(pilot_row_seconds(r, watchdog) for r in got)
     if unmatched:

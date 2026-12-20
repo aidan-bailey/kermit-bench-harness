@@ -102,6 +102,24 @@ def test_criterion_steps_measure_planning_too_and_cost_it(tmp_path):
     assert "356" not in f.summary(list(steps.values())) and "11 steps" in f.summary(list(steps.values()))
 
 
+def test_a_v9_sweeps_engine_steps_keep_their_planning_and_estimate(tmp_path):
+    """A second sweep's plans (KERMI-19, report v9) already measure `end-to-end planning` in
+    the engine phase, with planning in their estimates: the re-run plan keeps both as they are."""
+    import duckdb_rerun
+    fake_sweep(tmp_path / "t")
+    f = duckdb_rerun
+    for pf in (tmp_path / "t").glob("plan-*.tsv"):
+        rows = [line.split("\t") for line in pf.read_text().splitlines()]
+        for r in rows:
+            if r[f.PHASE] == "engines" and r[f.METRICS] == "end-to-end":
+                r[f.METRICS] = "end-to-end planning"
+        pf.write_text("".join("\t".join(r) + "\n" for r in rows))
+    steps = {(r[f.PHASE], r[f.CELL], r[f.BENCH]): r for r in f.plan(tmp_path / "t")}
+    assert {r[f.METRICS] for (phase, _, _), r in steps.items() if phase == "engines"} == {"end-to-end planning"}
+    assert float(steps[("engines", "tree", "sw-wd-cb")][f.EST]) == 10.0
+    assert float(steps[("engines", "duckdb", "sw-wd-cb-duckdb")][f.EST]) == 7.0
+
+
 def test_query_seconds_counts_a_planning_function():
     from sweep import FN_OVERHEAD, query_seconds
     rec = {"build_s": 1.0, "count_s": 0.5, "interval_s": 2.0}
