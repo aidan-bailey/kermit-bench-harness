@@ -343,6 +343,17 @@ probe row records `materialize_max_bytes`.
   a second buffer, so `q0005` peaks near 330 GiB, close to node 0's 384 GiB.
 - **Watchdog 3600 s** (`over_limit.sh`'s `PROBE_TIMEOUT`): a materialize of 4e9 answers prints
   nothing for minutes, past `sweep.watchdog_s`.
+- **Did a step spill to node 1?** Since KERMI-5 (2026-12-20) `logs/host-samples.tsv` ends each
+  30 s sample with every NUMA node's `node<N>_used_mib` (MemTotal - MemFree) and
+  `node<N>_file_mib` (page cache), read from `/sys/devices/system/node/node<N>/meminfo`. Take
+  the step's window from `logs/chain.log` (its `RUN` line to the next) and compare node 1's
+  `used - file` inside it with the samples just before it: a rise that comes back down when
+  the step ends is the step's memory on node 1, so the step spilled about that much, while a
+  flat node 1 with node 0 below its 384 GiB means it stayed on node 0. Read `busy_others` in the
+  same samples: another user's process can also take node 1's memory. A sample is a snapshot
+  every 30 s, so a peak shorter than that can fall between two. The first thesis sweep's
+  over-limit re-run (2026-12-16) predates these columns, so whether its kermit cells spilled is
+  unknown.
 
 On the node, beside the thesis run dir (`T`), make the re-run's (`O`); `scripts/` and
 `README.md` come from the harness at this section's commit:
@@ -739,6 +750,12 @@ and `check_scale.py` run on it with `SWEEP_RUN` set.
     (`duckdb_rerun.tables`, whose comparison with another run is now optional).
   - `duckdb_rerun.py plan` keeps a v9 sweep's `end-to-end planning` steps as they are.
   - `duckdb_rerun_smoke.sh` takes the staged benchmark from `SMOKE_FROM` and probes Nemo too.
+- **Per-node memory in the host samples (2026-12-20, KERMI-5).** `host_sampler.py` appends each
+  NUMA node's used memory and page cache in MiB (`node<N>_used_mib`, `node<N>_file_mib`) to every
+  sample, one read of `/sys/devices/system/node/node<N>/meminfo` per node per window, no root.
+  They come after `top3`, so `lib.sh`'s readers of fields 1 and 4 are unchanged; a host without
+  NUMA records none, and a relaunch onto a file an older sampler began keeps that file's
+  layout. "The over-limit re-run" says how to read a spill from them.
 - **`max_rss_mb` is MiB (2026-12-20, KERMI-6).** A probe row's and measure.py's `max_rss_mb` is
   `ru_maxrss` / 1024, and Linux gives `ru_maxrss` in KiB. probe.py's row schema now says so
   (`probe.rss_mib`), and so do select_queries.py's exclusion notes (`rss ... MiB`). The key keeps
