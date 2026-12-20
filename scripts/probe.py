@@ -13,6 +13,9 @@ the report file atomically. So for each query:
     materialize_s = the single-run `materialize` value (`--materialize` in the arm flags),
                   null when the query is over `--materialize-max-bytes` (materialize_note
                   then holds the report's `materialize: skipped: ...` line)
+    planning_s  = the single-run `planning` value (report v9 on: a kermit cell's query from
+                  text to plan, DuckDB preparing its statement); null from an older binary,
+                  and on Nemo, which has no planning step of its own
     space_bytes = the report's exact `space` value
     interval_s  = metadata header time - time of the last line before it
                 = the previous query's drop and report write + this query's build and
@@ -87,6 +90,7 @@ def report_values(report: Path) -> dict[str, dict]:
             "count_s": v.get(("iteration", "single"), mat),
             "materialize_s": mat,
             "materialize_note": note,
+            "planning_s": v.get(("planning", "single")),
             "space_bytes": space,
             "answer_rows": r["axes"].get("answer_rows"),
             "plan": r["axes"].get("plan"),
@@ -242,6 +246,8 @@ def main() -> int:
         return {"query": name, "status": "verified" if stated["verified"] else "unverified",
                 "mode": mode, "interval_s": round(interval, 4),
                 **{k: rounded(stated[k]) for k in ("build_s", "count_s", "materialize_s")},
+                # Nine decimals: planning takes micro- to milliseconds.
+                "planning_s": None if stated["planning_s"] is None else round(stated["planning_s"], 9),
                 **{k: stated[k] for k in ("materialize_note", "space_bytes", "answer_rows", "plan",
                                           "schema_version")}}
 

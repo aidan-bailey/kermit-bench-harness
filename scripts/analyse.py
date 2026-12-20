@@ -68,6 +68,15 @@ timed steps; run it niced.
   workload it covers gets a table of its own after the engine tables, and an engine's
   exclusion it measured says so. Its single runs never join a Criterion median or a geomean.
 
+- The DuckDB re-run (KERMI-18, the user, 2026-12-20): at v8 DuckDB's timed `build` copies every
+  index's rows and prepares its statement, so the sweep's DuckDB times are too high, and its
+  table says so. The re-run (duckdb_rerun.py) measured DuckDB and the kermit cells'
+  `end_to_end` again with a v9 binary, with `planning` as a metric of its own, in a run dir of
+  its own, read from `DUCKDB_RUN`, by default the run dir's sibling `<run>-duckdb` when it
+  exists. Each workload it covers gets a table after the engine tables: DuckDB against each
+  cell without planning and with it added on both sides. Its side rows follow the sweep's.
+  None of it joins a median or a geomean of the sweep's.
+
     nice -n 19 python3 -I scripts/analyse.py [--tag wd,lubm,...]
 """
 
@@ -86,11 +95,15 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from sweep import (BENCH_DIR, CELLS, ENGINES, INDEX, OPTS, PAPER, PAPER_ABLATION, PILOT, PLAN_PARTS, RUN,  # noqa: E402
                    SAMPLES, SCHEMA, WORKLOAD_TIER, base_bench, is_k_arm, tag_of)
+import duckdb_rerun  # noqa: E402
 import over_limit  # noqa: E402
 
 # The over-limit re-run's outcome, {} without one (the docstring's last bullet).
 OL_RUN = Path(os.environ.get("OVERLIMIT_RUN", RUN.parent / f"{RUN.name}-overlimit"))
 over_limit_rows = over_limit.results(OL_RUN) if OL_RUN.is_dir() else {}
+# The DuckDB re-run's outcome, None without one (the docstring's last bullet).
+DR_RUN = Path(os.environ.get("DUCKDB_RUN", RUN.parent / f"{RUN.name}-duckdb"))
+rerun = duckdb_rerun.load(DR_RUN) if (DR_RUN / duckdb_rerun.PLAN).exists() else None  # planned, at least
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--tag", default="wd,lubm,h2o,snap,job,ox,rmat,lsqb")
@@ -250,6 +263,8 @@ off = {v: n for v, n in schemas.items() if v != SCHEMA}
 print(f"schema: {sum(schemas.values())} reports and probe rows, {sum(off.values())} not at "
       f"v{SCHEMA}" + (f" {off}: NOT from this sweep's binary, so not comparable with its numbers"
                        if off else ""))
+if rerun:
+    print("\n".join(duckdb_rerun.header(DR_RUN, rerun)))
 multi = sorted((k, sorted(v)) for k, v in plans.items() if len(v) > 1)
 n_vp = sum(k[3] == "V'" for k in plans)
 print(f"plans: {len(plans)} (optimiser, query) pairs ({n_vp} of them "
@@ -406,6 +421,10 @@ for tag in tags:
             if allq:
                 wins = collections.Counter(min([eng, *kermit], key=lambda c: unit(c, q)) for q in allq)
                 lines.append(f"    fewest ns per query ({len(allq)} q all five ran): {dict(wins)}")
+        if eng == "duckdb" and SCHEMA < duckdb_rerun.SCHEMA:
+            lines.append("    CAVEAT (KERMI-18): before v9 DuckDB's timed build copies every index's rows and "
+                         "prepares its statement, so DuckDB's times here are too high"
+                         + ("; the DuckDB re-run's table below replaces them" if rerun else ""))
     if lines:
         print(f"\n=== {tag}: external engines, cost-based (engine phase; like-for-like pairs only)")
         print("\n".join(lines))
@@ -423,6 +442,11 @@ for tag in tags:
               f"{over_limit.OVER_LIMIT_BYTES / 2**30:.0f} GiB, one `bench probe` each (NOT Criterion), "
               "placement `preferred`")
         print("\n".join(over_limit.table(ol)))
+    if rerun and (dr := duckdb_rerun.tables(tag, rerun, lambda metric, cell, q: med.get(  # noqa: B023
+            (metric, tag, cell, "cost-based", "default" if cell == "duckdb" else "e2e", q)))):
+        print(f"\n=== {tag}: DuckDB re-run ({DR_RUN.name}, report v{duckdb_rerun.SCHEMA}): no copy in DuckDB's "
+              "build, no planning in any end_to_end; every unit ran the re-run's binary, once, cost-based")
+        print("\n".join(dr))
 
 
 
@@ -623,3 +647,9 @@ if side.exists():
     for (b, q, c, o, a), v in sorted(by.items()):
         build, count, mat = (statistics.median(x) for x in zip(*v))
         print(f"  {b:22} {q:10} {c:7} {o:12} {a:8} {build:9.2f} s {count:9.2f} s {mat:11.2f} s  ({len(v)}r)")
+
+if rerun and (lines := duckdb_rerun.side_table(rerun)):
+    print(f"\n=== DuckDB re-run ({DR_RUN.name}): side set, `bench probe` single runs (NOT Criterion), "
+          "the re-run's binary")
+    print(f"  {'bench':22} {'query':10} {'cell':7} {'build':>9}   {'count':>9}   {'planning':>9}")
+    print("\n".join(lines))

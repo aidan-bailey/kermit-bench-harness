@@ -373,6 +373,103 @@ count times match the sweep's side probes within 2% in 21 of 24 pairs (cell x qu
 sweep's `default` or `mat` arm), though the placement differs; the outliers are column on
 q0005 (+5.5%, both arms) and hash on six-way against `mat` (−4.8%).
 
+## The DuckDB re-run (KERMI-18, the user, 2026-12-20)
+
+The thesis sweep's binary (kermit 385a47d1, report v8) charged DuckDB two costs that no kermit
+cell pays (the reliability audit, KERMI-11):
+- **A copy.** Its timed `build` copied every index's rows into a temporary table, which DuckDB
+  does not need in order to join them.
+- **Its planning.** The same `build` prepared the statement, while a kermit cell's planning is
+  untimed.
+
+On the dev host the two made DuckDB's build + iteration 4.0x what it is without them, over the
+sweep's 275 shared Criterion queries (JOB 11.4x, LUBM 3.2x, WatDiv 3.0x, H2O 2.7x, Oxford
+1.6x, R-MAT and SNAP 1.0x). The sweep's DuckDB ratios stand only with that caveat, which
+`analyse.py` prints under each of them.
+
+kermit 3576fcb8 (report v9) reads each index as an inlined subquery over the loaded relation,
+prepares DuckDB's statement in the untimed load, and adds `planning` as an opt-in metric of
+its own: a kermit cell's query from text to plan, and DuckDB preparing its statement. Neither
+side's `end_to_end` holds planning; a query-in, answer-out time is `end_to_end + planning`.
+
+The re-run measures everything the sweep compared with DuckDB again with that binary, in a run
+dir of its own, so the sweep's dataset keeps one binary and one schema. **The kermit cells run
+again too (the user, 2026-12-20)**, though no metric of theirs changed: the binary also
+carries the Leapfrog Triejoin changes of kermit ac16897b, so the sweep's `e2e` units are not
+its pair, and this way one binary stands behind both sides of every DuckDB ratio. The other
+choice was planning-only steps for the cells beside the sweep's `e2e` units, which is short
+but compares two binaries. The price is that the re-run's TreeTrie and ColumnTrie cells differ
+from the rest of the sweep's; `analyse.py` prints each cell's `end_to_end` against the sweep's.
+
+`duckdb_rerun.py plan` draws the steps from the sweep's plan files, so each runs the set the
+sweep ran. The sets came from the sweep's prescreen and are not selected again.
+- **`engines`:** on the 52 benchmarks DuckDB ran, DuckDB's Criterion steps (50) and the kermit
+  cells' `e2e` units (205), each measuring `end-to-end planning`. A benchmark's units run
+  together, rotated per benchmark; in the sweep DuckDB ran a tier after the tier-1 workloads'
+  `e2e` units.
+- **`side-engines`:** the side sets' single runs, DuckDB's (20) and the kermit cells' default
+  ones on the same benchmarks (81). From v9 on `bench probe` records a single-run planning,
+  `planning_s` in a probe row.
+- **The scale probes** (`scale_probe.sh`) come last, so the deadline cuts them first: the
+  seven candidates, on DuckDB and by default the four kermit cells (`SCALE_CELLS=` for DuckDB
+  alone, `SCALE=0` for none).
+
+Nemo, the `mat` units, the arms, the K sweep, the replicates and LSQB (which ran no engine) are
+not re-run.
+
+**Estimate:** 356 steps, 11.6 h (`engines` 8.0 h, of it DuckDB 1.1 h; `side-engines` 3.6 h, of
+it DuckDB 0.8 h). These are the sweep's own estimates plus 2.8 s per query for `planning`'s
+Criterion function. The sweep's timed steps ran at 0.91x their estimates, and DuckDB's are now
+too high, since its steps lose the copy. The scale probes took 6.4 h in the sweep, 1.4 h of it
+DuckDB's.
+
+On the node, beside the thesis run dir (`T`), make the re-run's (`D`, `<T>-duckdb`). `COMMIT`
+and `src/` come from the dev host's copy of `D`: `src/` is the `git archive` of 3576fcb8 with
+`src/.sweep-commit` and the sweep's own `Cargo.lock` (no manifest changed between the two
+commits, so the dependencies are the sweep's). `scripts/`, `README.md` and `.gitignore` are the
+harness's at this section's commit.
+
+    rsync -a kermit-bench-runs/thesis-2026-12-12-duckdb <node>:<dir>/     # from the dev host
+    mkdir -p "$D"/logs "$D"/bin "$D"/cache && cd "$D"                     # on the node, from here on
+    cp -a "$T"/cache/cargo cache/cargo     # build.sh's CARGO_HOME, as the sweep's build seeded it
+    scripts/build.sh > logs/build.log 2>&1
+
+Without `$T/cache/cargo` the build fetches its crates from crates.io. Then, inside
+`nix shell nixpkgs#numactl nixpkgs#uv nixpkgs#python3`:
+
+    export UV_CACHE_DIR=$PWD/cache/uv      # as lib.sh: nothing new in the node's home
+    python3 -I scripts/duckdb_rerun.py plan "$T" > plan-duckdb.tsv     # stderr: the estimate
+    uv run -q --with pyyaml python -I scripts/duckdb_rerun.py stage "$T"
+    scripts/duckdb_rerun_smoke.sh > logs/smoke.out 2>&1                # ends SMOKE_EXIT=0
+    echo 0 > DEADLINE                      # or a unix time
+
+`stage` writes the plan's benchmarks and the scale candidates' `<name>-pre` into `D`'s cache,
+hard links to `T`'s files. The smoke runs every unit on one small benchmark through both of
+the re-run's paths (`probe.py`, and `bench run -m end-to-end planning --verify`) and checks
+that every row is verified at v9 and holds a planning value. Launch:
+
+    nix shell nixpkgs#numactl nixpkgs#uv nixpkgs#python3 -c sh -c 'echo 1000 > /proc/self/oom_score_adj \
+      && exec setsid nohup scripts/duckdb_rerun.sh >> logs/chain.log 2>&1 < /dev/null' & disown
+
+Progress, watching and stopping are as under "Launch": `logs/chain.log` (`RUN_BENCH duckdb`,
+`SCALE <candidate>`, `CHAIN_EXIT=0` or `FAILED`), `logs/run_bench-duckdb.out`,
+`logs/scale_probe.out`. A relaunch resumes. Bring back with the rsync under "Launch" into the
+thesis run's sibling `<run>-duckdb` on the dev host, where `analyse.py` finds it (`DUCKDB_RUN`
+names another dir). For each workload it prints, after the engine tables:
+- DuckDB's `end_to_end` over each kermit cell's, all from the re-run, without planning and
+  with each side's `planning` added;
+- which of the five is fastest per query, both ways;
+- `planning` per unit;
+- each unit's `end_to_end` against the sweep's own: DuckDB's shows what the sweep's driver
+  cost it, a kermit cell's what the other binary changed.
+
+The re-run's side rows follow the sweep's side table, and `check_scale.py`, run in `D`, reports
+its scale probes. None of it joins a median or a geomean of the sweep's.
+
+A later sweep with a v9 binary should measure `planning` in its own engine phase
+(`sweep.ENGINES`, `sweep.KERMIT_ENGINE_UNITS`) and move `sweep.SCHEMA` to 9; this change leaves
+them, so that the thesis sweep's plans and checks read as they ran.
+
 ## What changed from the prepared sweep
 
 - **LUBM demoted to 1 replicate (the user, 2026-11-10),** no extra replicates 4–5, for the
@@ -552,6 +649,14 @@ q0005 (+5.5%, both arms) and hash on six-way against `mat` (−4.8%).
 
   On the validation run's data, that row is the only line of `analyse.py`'s output that
   changes. Its test is `test_crossings_lists_each_pass_through_1_with_its_direction`.
+- **The DuckDB re-run (2026-12-20, KERMI-18).** See its section above. New:
+  `duckdb_rerun.py`, `duckdb_rerun.sh`, `duckdb_rerun_smoke.sh` and
+  `scripts/tests/test_duckdb_rerun.py`. Changed for it:
+  - `sweep.query_seconds` counts a `planning` Criterion function;
+  - `probe.py` records `planning_s`, null from a binary before v9 and on Nemo;
+  - `scale_probe.sh` takes `SCALE_CELLS`;
+  - `analyse.py` prints the KERMI-18 caveat under the sweep's DuckDB tables and reads the
+    re-run. On the thesis sweep's data its output is otherwise unchanged.
 
 ## Expected cost
 
@@ -695,3 +800,29 @@ candidates, probe watchdog 120 s, the quiet gate off (`BUSY_MAX=64`).
   DEADLINE` before anything ran. 154 of the harness's tests passed.
 - Not exercised: WatDiv under `cardinality` (WatDiv is not a stand-in; its probes differ from
   the others only by the output file), numactl, `systemd-run`, the real scales.
+
+### Validation of the DuckDB re-run (dev host, 2026-12-20)
+
+In a scratch copy under the thesis run dir (`kermi18-work/validate/`, marker `VALIDATION`),
+through loom's job queue, with the quiet gate off (`BUSY_MAX=64`, `CONTENDED_MAX=1000`).
+- **The binary:** kermit 3576fcb8 from the archive in `<run>-duckdb/src`, `cargo build
+  --release --locked` with both engines (job 34442, 2 min). The sweep's `Cargo.lock` was
+  accepted unchanged, and the binary links the libduckdb 1.4.4 store path the sweep's binary
+  links. `scripts/build.sh` itself was not run: it calls `nix develop`.
+- **The stand-in for the thesis run dir:** the sweep's own plan rows, query sets and benchmark
+  YAMLs for LUBM, Oxford uniform s1 and zipf s4, JOB 1 and JOB 20, with the dev host's copies of
+  their data, and H2O 1e7 under the scale candidate name `sw-h2o-1e8-pre`.
+- **The smoke** (job 34443, 31 s): `SMOKE_EXIT=0`. 15 probe rows verified at v9, each with a
+  planning value; the two Criterion runs gave `end_to_end` and `planning` for every query.
+- **The run** (job 34444, 27 min, `CHAIN_EXIT=0`): `duckdb_rerun.py plan` gave 35 steps (25
+  `engines`, 10 `side-engines`), every one `END rc=0`, none killed, timed out or skipped. The
+  timed steps took 16.6 min against 28.9 estimated from the node's prescreen. All 25 side rows
+  and the scale stand-in's 20 rows are verified at v9 with a planning value; the six
+  candidates that were not staged printed `SCALE_SKIP`; `check_scale.py` compared 12 counts
+  with DuckDB's and none disagreed.
+- **`analyse.py`** on the thesis run with `DUCKDB_RUN` set to the copy printed the header
+  (35 of 35 steps, 135 reports and probe rows, none off v9), a table for LUBM, JOB and Oxford
+  and the side rows. Without a re-run its output on the thesis run is the final one
+  (`kermi3-work/final-analyse-ol.out`) plus the seven caveat lines.
+- Not exercised: numactl (one NUMA node, so `pin.sh` used taskset), `build.sh` on the node, a
+  deadline cut, and the real scale candidates.

@@ -304,6 +304,9 @@ def query_seconds(rec: dict, metrics: str, lazy: bool = False, n: int = SAMPLES,
     - `build`: max(1, B) + max(1.2, n B);
     - `end-to-end` (one build and K = `k` queries per sample, `--queries-per-build`; the K
       sweep sets it): max(1, B + K t) + max(1.2, n (B + K t));
+    - `planning` (report v9 on; the DuckDB re-run, duckdb_rerun.py): max(1, P) +
+      max(1.2, n P), with P (`planning_s`) the probe's single-run planning, 0 in a row from a
+      binary before v9: planning takes milliseconds, so the function costs its floor;
     - `materialize`: max(1, M) + max(1.2, n M), or 1 + (n + 1)(B + M) on a fresh build per
       sample when materializing changes the built state (`mutates`: Nemo). A query the
       probe skipped records no M: when its bytes (the note, skipped_materialize_bytes) are
@@ -327,6 +330,9 @@ def query_seconds(rec: dict, metrics: str, lazy: bool = False, n: int = SAMPLES,
     if "end-to-end" in metrics:
         e = b + k * t
         s += max(1, e) + max(1.2, n * e) + FN_OVERHEAD
+    if "planning" in metrics:
+        p = rec.get("planning_s") or 0.0
+        s += max(1, p) + max(1.2, n * p) + FN_OVERHEAD
     if "materialize" in metrics and m is not None:
         s += (1 + (n + 1) * (b + m) if mutates else max(1, m) + max(1.2, n * m)) + FN_OVERHEAD
     return s

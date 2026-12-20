@@ -8,6 +8,9 @@
 #
 #   scripts/scale_probe.sh <benchmark> ...      e.g. sw-h2o-1e8 sw-snap-youtube sw-wd1000
 #
+# SCALE_CELLS names the kermit cells to probe (default: all four; empty: DuckDB alone, which
+# the DuckDB re-run's launch may choose, duckdb_rerun.sh).
+#
 # The watchdog is longer than the prescreen's (PROBE_TIMEOUT, below): a build at 1e8 or 1e9
 # rows can take minutes before its first line. Placement is lib.sh's (sw-h2o-1e9 may spill
 # to node 1). A benchmark that stage.py did not write (not generated) is skipped.
@@ -25,7 +28,7 @@ for b in "$@"; do
         *) PROBE_TIMEOUT=900 ;;
     esac
     export PROBE_TIMEOUT
-    for c in tree column hash index; do OUT=$OUT probe "$b-pre" $c cost-based; done
+    for c in ${SCALE_CELLS-tree column hash index}; do OUT=$OUT probe "$b-pre" $c cost-based; done
     # DuckDB's 8 GB default spilled at H2O 1e9 (the pilot, KERMI-1), so the scale probes raise
     # it. 320 GB (298 GiB) fits under socket 0's memory binding (384 GiB; every stage but
     # H2O 1e9 binds there) beside kermit's loaded relations (about 64 GiB at H2O 1e9), and
