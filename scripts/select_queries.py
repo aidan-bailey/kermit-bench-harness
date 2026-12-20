@@ -118,7 +118,7 @@ def own_sets(rec, bench, shared, bad, cell):
     for q, r in mine.items():  # a wrong count anywhere stops the chain, in a set or not
         if r["status"] not in ("verified", "timeout", "skipped", "killed") and not over_limit(r):
             bad.append((bench, q, "cost-based", cell, r["status"], r.get("tail", "")[-300:]))
-    killed = [f"{q} killed (rss {r.get('max_rss_mb')} MB)" for q, r in mine.items() if r["status"] == "killed"]
+    killed = [f"{q} killed (rss {r.get('max_rss_mb')} MiB)" for q, r in mine.items() if r["status"] == "killed"]
     if killed:  # amendment 1, as for a shared cell: a kill anywhere drops the benchmark
         return {"criterion": [], "side": [], "excluded": {}, "dropped": killed[0]}
     crit, side, excl = [], [], {}
@@ -127,7 +127,7 @@ def own_sets(rec, bench, shared, bad, cell):
         if r is None:
             excl[q] = "not run"
         elif r["status"] in ("timeout", "skipped"):
-            excl[q] = f"{r['status']} (rss {r.get('max_rss_mb')} MB)"
+            excl[q] = f"{r['status']} (rss {r.get('max_rss_mb')} MiB)"
         elif over_limit(r):
             excl[q] = f"over the materialize limit ({r['materialize_note']})"
         elif r["status"] != "verified":
@@ -182,7 +182,7 @@ def main() -> int:
     for tag, benches in WORKLOADS.items():
         t = {"benches": {}, "arms": {}}
         for bench, _ in benches:
-            dropped = {c: f"{r['query']} killed under {r['optimiser']} (rss {r.get('max_rss_mb')} MB)"
+            dropped = {c: f"{r['query']} killed under {r['optimiser']} (rss {r.get('max_rss_mb')} MiB)"
                        for (b, c, o, a, q), r in sorted(rec.items())
                        if b == bench and a == "default" and r["status"] == "killed" and c in CELLS}
             kept = [c for c in CELLS if c not in dropped]
@@ -196,7 +196,7 @@ def main() -> int:
                         if r is None:
                             why = why or f"not run on {c}"
                         elif r["status"] in ("timeout", "killed", "skipped"):
-                            why = why or f"{r['status']} on {c} (rss {r.get('max_rss_mb')} MB)"
+                            why = why or f"{r['status']} on {c} (rss {r.get('max_rss_mb')} MiB)"
                         elif r["status"] != "verified":
                             bad.append((bench, q, o, c, r["status"], r.get("tail", "")[-300:]))
                             why = why or "WRONG"

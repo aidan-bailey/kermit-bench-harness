@@ -3,8 +3,10 @@ the pilot's generation steps (gen_scale.sh): what each scale-up candidate costs 
 
     python3 -I scripts/measure.py <label> <command> [args...]
 
-Prints `MEASURE <label> rc=<rc> wall_s=<s> max_rss_mb=<mb>` last and exits with the
-command's status. The peak is the largest single process's, not the tree's sum.
+Prints `MEASURE <label> rc=<rc> wall_s=<s> max_rss_mb=<mib>` last and exits with the
+command's status. The peak is the largest single process's, not the tree's sum. Like a probe
+row's (probe.py), `max_rss_mb` is `ru_maxrss` / 1024, so MiB (Linux gives KiB; KERMI-6), and
+check_scale.py reads it as such.
 """
 
 from __future__ import annotations

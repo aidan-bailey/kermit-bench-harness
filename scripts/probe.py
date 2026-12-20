@@ -17,6 +17,11 @@ the report file atomically. So for each query:
                   text to plan, DuckDB preparing its statement); null from an older binary,
                   and on Nemo, which has no planning step of its own
     space_bytes = the report's exact `space` value
+    max_rss_mb  = the invocation's peak RSS, `ru_maxrss` / 1024 (rss_mib): Linux gives
+                  `ru_maxrss` in KiB, so the value is MiB despite the key's name (KERMI-6).
+                  Labelled MB it is off by 4.9%, and divided by 1024 and labelled GB by 7.4%.
+                  One per invocation, so every query of an invocation records the same peak.
+                  The key keeps its name: probe.jsonl rows and their readers use it
     interval_s  = metadata header time - time of the last line before it
                 = the previous query's drop and report write + this query's build and
                   count; for an invocation's first query (the benchmark's `calib`) it
@@ -119,6 +124,12 @@ def on_signal(signum, _frame):
     raise SystemExit(128 + signum)
 
 
+def rss_mib(ru) -> float:
+    """A child's peak RSS in MiB, from its `resource.struct_rusage`: Linux's `ru_maxrss` is in
+    KiB. Probe rows store it as `max_rss_mb`, a name that predates KERMI-6; the unit is MiB."""
+    return round(ru.ru_maxrss / 1024, 1)
+
+
 def invoke(kermit, bench, cell, opt, flags, only, timeout, report,
            mat_max=MATERIALIZE_MAX_BYTES):
     """Runs one `bench probe`; returns (per-query header records, exit info)."""
@@ -180,7 +191,7 @@ def invoke(kermit, bench, cell, opt, flags, only, timeout, report,
     text = "\n".join(tail)
     info = {"exit": code, "timed_out": timed_out.is_set(),
             "wall_s": round(time.monotonic() - t_start, 3),
-            "max_rss_mb": round(ru.ru_maxrss / 1024, 1),
+            "max_rss_mb": rss_mib(ru),
             "wrong": "verification failed" in text, "panicked": "panicked" in text,
             "tail": text[-1500:] if code != 0 else ""}
     return headers, info

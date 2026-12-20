@@ -359,7 +359,9 @@ writes `<name>-ol` (calib and the query, hard links into `T`'s `<name>-pre`), an
     nix shell nixpkgs#numactl nixpkgs#uv nixpkgs#python3 -c sh -c 'echo 1000 > /proc/self/oom_score_adj \
       && exec setsid nohup scripts/over_limit.sh >> logs/chain.log 2>&1 < /dev/null' & disown
 
-The results are `side/probe.jsonl`, labels `ol-a<attempt>`. Bring back with the rsync under
+The results are `side/probe.jsonl`, labels `ol-a<attempt>`. A row's peak RSS, `max_rss_mb`, is
+in MiB despite its name (`ru_maxrss` / 1024; probe.py's docstring lists every field, KERMI-6):
+`over_limit.py` and `check_scale.py` print it as GiB. Bring back with the rsync under
 "Launch" (Bring back), into the thesis run's sibling `<run>-overlimit` on the dev host, where
 `analyse.py` finds it (`OVERLIMIT_RUN` names another dir). It prints a table per workload
 after the engine tables, and Nemo's exclusions it measured say so; its single runs stay out
@@ -737,6 +739,11 @@ and `check_scale.py` run on it with `SWEEP_RUN` set.
     (`duckdb_rerun.tables`, whose comparison with another run is now optional).
   - `duckdb_rerun.py plan` keeps a v9 sweep's `end-to-end planning` steps as they are.
   - `duckdb_rerun_smoke.sh` takes the staged benchmark from `SMOKE_FROM` and probes Nemo too.
+- **`max_rss_mb` is MiB (2026-12-20, KERMI-6).** A probe row's and measure.py's `max_rss_mb` is
+  `ru_maxrss` / 1024, and Linux gives `ru_maxrss` in KiB. probe.py's row schema now says so
+  (`probe.rss_mib`), and so do select_queries.py's exclusion notes (`rss ... MiB`). The key keeps
+  its name so that existing rows and their readers still work. `over_limit.py` and
+  `check_scale.py` already printed GiB.
 
 ## Expected cost
 

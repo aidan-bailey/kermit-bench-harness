@@ -528,3 +528,27 @@ def test_build_completes_a_cargo_home_seed_that_failed_partway(tmp_path):
     assert (seeded / "unreadable").read_text() == "b" and (seeded / "readable").read_text() == "a"
     assert sorted(p.name for p in registry.iterdir()) == ["readable", "unreadable"]
     assert "refusing" in second.stdout  # stopped before any cargo build
+
+
+def test_peak_rss_is_mib_and_its_readers_say_so(tmp_path):
+    """KERMI-6: `max_rss_mb` (probe rows, measure.py's MEASURE line) is `ru_maxrss` / 1024, and
+    Linux gives `ru_maxrss` in KiB, so the value is MiB; the key keeps its name. probe.py's row
+    schema says so, and check_scale.py (like over_limit.py, test_over_limit) turns it into GiB."""
+    import os
+    import subprocess
+    from types import SimpleNamespace
+
+    import probe
+    assert probe.rss_mib(SimpleNamespace(ru_maxrss=3 * 1024 * 1024)) == 3072.0  # 3 GiB in KiB
+    assert probe.rss_mib(SimpleNamespace(ru_maxrss=1536)) == 1.5
+    assert "max_rss_mb" in probe.__doc__ and "MiB" in probe.__doc__
+    (tmp_path / "prescreen").mkdir()
+    (tmp_path / "prescreen/scale.jsonl").write_text(json.dumps(
+        {"bench": "sw-x-pre", "cell": "tree", "query": "q1", "status": "verified", "build_s": 1.0,
+         "count_s": 1.0, "answer_rows": 1, "max_rss_mb": 2048.0}) + "\n")
+    (tmp_path / "logs").mkdir()
+    (tmp_path / "logs/gen_scale.out").write_text("MEASURE gen-x rc=0 wall_s=60.0 max_rss_mb=5120\n")
+    out = subprocess.run([sys.executable, "-I", str(Path(__file__).resolve().parents[1] / "check_scale.py")],
+                         env={**os.environ, "SWEEP_RUN": str(tmp_path)}, capture_output=True, text=True)
+    assert out.returncode == 0, out.stderr
+    assert "gen-x: rc 0, 1.0 min, 5.0 GiB" in out.stdout and "peak 2.0 GiB" in out.stdout
