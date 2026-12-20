@@ -470,6 +470,71 @@ A later sweep with a v9 binary should measure `planning` in its own engine phase
 (`sweep.ENGINES`, `sweep.KERMIT_ENGINE_UNITS`) and move `sweep.SCHEMA` to 9; this change leaves
 them, so that the thesis sweep's plans and checks read as they ran.
 
+## Setting up a second sweep (KERMI-19, the user, 2026-12-20)
+
+The whole thesis sweep runs again, tiers 1-3 with their scale stages and the thread curve, all
+five systems, from one binary at report v9 that holds the DuckDB fix (kermit 3576fcb8,
+KERMI-18) and the Leapfrog Triejoin changes (kermit ac16897b, KERMI-17). Every thesis table
+then stands on one commit. The two narrower re-runs (DuckDB's units alone, or the LFTJ cells
+alone) were not taken. The first sweep's run dir (`T`) is kept on the node and on the dev host
+as the record the reliability audit (KERMI-8) worked from: the second (`T2`) sits beside it and
+writes nothing into it.
+
+What the harness does differently at v9 ("What changed", 2026-12-20, KERMI-19):
+- `sweep.SCHEMA` is 9, and the engine phase measures `planning` beside `end_to_end`: DuckDB's
+  steps and the kermit cells' `e2e` units run `-m end-to-end planning`. Neither side's
+  `end_to_end` holds planning; a query-in, answer-out time is `end_to_end + planning`.
+- `analyse.py` prints, per workload, DuckDB against each cell without planning and with each
+  side's added, from `T2`'s own engine phase. A v8 run (the first sweep) reads as before.
+- The tier gate takes its estimates from the first sweep's prescreen, which names every arm as
+  the probes do (`sweep.prescreen_minutes` looks a probe's own arm up first). On the dev host
+  it gives 552, 343 and 283 min for tiers 1-3, against the first sweep's measured 566, 332
+  and 273.
+
+**The freeze commit** is `<freeze>` (the owner's decision; 3576fcb8 or later). From 385a47d1
+(the first sweep's) to b2bd609e no `Cargo.toml`, `flake.lock`, `flake.nix` or
+`rust-toolchain.toml` changed, so the first sweep's `Cargo.lock` and toolchain pin serve; check
+again for a later freeze (`git diff --stat 385a47d1 <freeze> -- '*Cargo.toml' flake.lock flake.nix
+rust-toolchain.toml`). On the dev host, in a staging dir of its own:
+
+    git -C <kermit checkout> archive <freeze> | tar -x -C src      # src/ made empty first
+    git -C <kermit checkout> rev-parse <freeze> | tee COMMIT > src/.sweep-commit
+    cp <dev host copy of T>/src/Cargo.lock src/                    # Cargo.lock is not tracked
+
+On the node, `T2` (named `<run dir>`, the owner's choice) beside `T`:
+
+    mkdir -p "$T2"/logs "$T2"/bin "$T2"/cache && cd "$T"
+    cp -a groundtruth oxford "$T2"/
+    cp -al sources "$T2"/sources            # hard links; sources/gen holds the generated scales
+    cp -a prescreen "$T2"/pilot-prescreen   # the tier gate's estimates, read by exact arm
+    cp -a cache/cargo "$T2"/cache/cargo     # build.sh's CARGO_HOME, as the first build left it
+
+Then, from the dev host, the harness at the commit to run (its tracked tree and `.git`;
+`git status` in `T2` is then clean) and the staging dir's `COMMIT` and `src/`:
+
+    rsync -a <harness>/.git <harness>/.gitignore <harness>/README.md <harness>/scripts <node>:"$T2"/
+    rsync -a <staging dir>/COMMIT <staging dir>/src <node>:"$T2"/
+
+`cp -al`, never for files a script rewrites: Python's `write_text` truncates the inode both
+links share, so a rewrite in `T2` would change `T`. `sources/` is only read (`gen_scale.sh`
+skips a candidate whose output exists, and `stage.py` writes new files into `T2`'s cache), and
+`prescreen` is copied. No `PILOT` marker. In `T2`, inside `nix shell nixpkgs#numactl
+nixpkgs#uv nixpkgs#python3`:
+
+    export UV_CACHE_DIR=$PWD/cache/uv       # as lib.sh: nothing new in the node's home
+    scripts/build.sh > logs/build.log 2>&1  # ends BUILD_EXIT=0; links libduckdb 1.4.4
+    SMOKE_FROM="$T" scripts/duckdb_rerun_smoke.sh > logs/smoke.out 2>&1   # ends SMOKE_EXIT=0
+    for n in 1 2 3; do python3 -I scripts/sweep.py prescreen-minutes --tier "$n"; done
+    echo 0 > DEADLINE                       # or a unix time: the booking's end less the bring-back
+
+The smoke runs every system on Oxford uniform s1, staged in `T`'s cache (`T2`'s is empty until
+its chain stages): the four kermit cells and both engines through `probe.py` (Nemo with
+`--materialize`), then a kermit cell and DuckDB through `bench run -m end-to-end planning
+--verify`. Every row must be verified at
+v9, and all but Nemo's must hold a planning value. Launch as under "Launch", step 4, from `T2`.
+Bring back with the rsync there, into a dir beside the dev host's copy of `T`; `analyse.py`
+and `check_scale.py` run on it with `SWEEP_RUN` set.
+
 ## What changed from the prepared sweep
 
 - **LUBM demoted to 1 replicate (the user, 2026-11-10),** no extra replicates 4–5, for the
@@ -657,6 +722,21 @@ them, so that the thesis sweep's plans and checks read as they ran.
   - `scale_probe.sh` takes `SCALE_CELLS`;
   - `analyse.py` prints the KERMI-18 caveat under the sweep's DuckDB tables and reads the
     re-run. On the thesis sweep's data its output is otherwise unchanged.
+- **The second thesis sweep at v9 (2026-12-20, KERMI-19).** See "Setting up a second sweep".
+  - `sweep.SCHEMA` 9; `sweep.ENGINES["duckdb"]` and `sweep.KERMIT_ENGINE_UNITS["e2e"]` are
+    `end-to-end planning`, so those steps' estimates hold one `planning` function per query.
+    On the first sweep's plan inputs every part plans the same 1,505 steps, the 263 engine
+    steps with `planning` added: 73.2 h estimated becomes 74.4 h.
+  - `sweep.prescreen_minutes` looks a probe's rows up under its own arm, then under the pilot's
+    name (`PILOT_ARMS`). Through the pilot's names alone the first sweep's prescreen gave the
+    paper guards no rows and `all-levels` its `keys` default's: 511, 266 and 277 min instead of
+    552, 343 and 283. The pilot's prescreen still gives 624, 374 and 296.
+  - `analyse.py` checks a run against the schema most of its rows have, so the first sweep
+    reads at v8 with its KERMI-18 caveat (its output is unchanged), and from v9 on prints
+    DuckDB against each cell with and without planning from the run's own engine phase
+    (`duckdb_rerun.tables`, whose comparison with another run is now optional).
+  - `duckdb_rerun.py plan` keeps a v9 sweep's `end-to-end planning` steps as they are.
+  - `duckdb_rerun_smoke.sh` takes the staged benchmark from `SMOKE_FROM` and probes Nemo too.
 
 ## Expected cost
 

@@ -288,3 +288,14 @@ def test_imports_without_pyyaml(monkeypatch):
     for mod in ("duckdb_rerun", "stage"):
         monkeypatch.delitem(sys.modules, mod, raising=False)
     assert hasattr(importlib.import_module("duckdb_rerun"), "load")
+
+
+def test_the_smoke_takes_its_benchmark_from_smoke_from_and_probes_nemo_too():
+    """A second sweep's cache is empty until its chain stages, so its smoke reads the first
+    sweep's staged benchmark (SMOKE_FROM, README "Setting up a second sweep"); Nemo is probed
+    with `--materialize`, as in its prescreen, and needs no planning value."""
+    sh = (SCRIPTS / "duckdb_rerun_smoke.sh").read_text()
+    assert 'FROM=${SMOKE_FROM:-$W}/cache/kermit/benchmarks' in sh
+    assert 'cp -al "$FROM/$b"' in sh and '"$B-cb-nemo"' in sh.split("for b in", 1)[1].splitlines()[0]
+    assert 'probe nemo "$B-cb-nemo" --materialize' in sh and '--arm-flags="${3:-}"' in sh
+    assert '(r["planning_s"] is not None or cell == "nemo")' in sh

@@ -1,10 +1,14 @@
 #!/usr/bin/env bash
-# Smoke of the DuckDB re-run's binary, before its launch (README, "The DuckDB re-run"): on one
-# small staged benchmark, every unit through probe.py (the side steps' path), then a kermit cell
-# and DuckDB through `bench run -m end-to-end planning --verify` (the Criterion steps' path), at
-# Criterion's minimum. It checks that every row is verified at the re-run's report schema and
-# holds a planning value. Everything lands in logs/smoke (a scratch SWEEP_RUN with hard links
-# to the staged benchmark), nothing in the run dir's results.
+# Smoke of a v9 binary before its launch: the DuckDB re-run's (README, "The DuckDB re-run") and
+# the second thesis sweep's (README, "Setting up a second sweep"). On one small staged
+# benchmark, every unit through probe.py (the side steps' path; Nemo with `--materialize`, as
+# its prescreen probe), then a kermit cell and DuckDB through `bench run -m end-to-end planning
+# --verify` (the Criterion steps' path), at Criterion's minimum. It checks that every row is
+# verified at report v9 and, but for Nemo's, which has no planning step, holds a planning value.
+# Everything lands in logs/smoke (a scratch SWEEP_RUN with hard links to the staged benchmark),
+# nothing in the run dir's results. The staged benchmark comes from SMOKE_FROM's cache (default
+# this run dir): a second sweep's cache is empty until its chain stages, so it smokes on the
+# first sweep's (SMOKE_FROM="$T").
 #
 #   nix shell nixpkgs#numactl nixpkgs#uv nixpkgs#python3 -c scripts/duckdb_rerun_smoke.sh [benchmark]
 set -u
@@ -17,14 +21,15 @@ export UV_CACHE_DIR=$W/cache/uv   # as lib.sh
 PY="uv run -q --with pyyaml python -I"
 rm -rf "$S"
 mkdir -p "$S/cache/kermit/benchmarks" "$S/reports" && ln -sfn "$W/src" "$S/src" || exit 1
-for b in "$B-cb" "$B-cb-index" "$B-cb-duckdb"; do
-    cp -al "cache/kermit/benchmarks/$b" "$S/cache/kermit/benchmarks/" || { echo "SMOKE_EXIT=1 ($b is not staged)"; exit 1; }
+FROM=${SMOKE_FROM:-$W}/cache/kermit/benchmarks
+for b in "$B-cb" "$B-cb-index" "$B-cb-duckdb" "$B-cb-nemo"; do
+    cp -al "$FROM/$b" "$S/cache/kermit/benchmarks/" || { echo "SMOKE_EXIT=1 ($b is not staged in $FROM)"; exit 1; }
 done
 rc=0
-probe() { # probe <cell> <bench>
+probe() { # probe <cell> <bench> [arm flags]
     echo "== probe $1 $2 $(date -Is)"
     SWEEP_RUN=$S nice -n 10 scripts/pin.sh serial $PY scripts/probe.py "$K" "$2" "$1" cost-based "$S/probe.jsonl" \
-        --label smoke < /dev/null || { echo "  rc=$?"; rc=1; }
+        --label smoke --arm-flags="${3:-}" < /dev/null || { echo "  rc=$?"; rc=1; }
 }
 crit() { # crit <cell> <bench>
     local cargs
@@ -38,6 +43,7 @@ crit() { # crit <cell> <bench>
 for c in tree column hash; do probe $c "$B-cb"; done
 probe index "$B-cb-index"
 probe duckdb "$B-cb-duckdb"
+probe nemo "$B-cb-nemo" --materialize
 crit column "$B-cb"
 crit duckdb "$B-cb-duckdb"
 python3 -I - "$S" <<'PY' || rc=1
@@ -47,10 +53,10 @@ sys.path.insert(0, "scripts")
 from duckdb_rerun import SCHEMA
 s, bad = Path(sys.argv[1]), []
 rows = [json.loads(l) for l in (s / "probe.jsonl").read_text().splitlines()] if (s / "probe.jsonl").exists() else []
-for cell in ("tree", "column", "hash", "index", "duckdb"):
+for cell in ("tree", "column", "hash", "index", "duckdb", "nemo"):
     mine = [r for r in rows if r["cell"] == cell]
-    ok = mine and all(r["status"] == "verified" and r["schema_version"] == SCHEMA and r["planning_s"] is not None
-                      for r in mine)
+    ok = mine and all(r["status"] == "verified" and r["schema_version"] == SCHEMA
+                      and (r["planning_s"] is not None or cell == "nemo") for r in mine)
     print(f"probe {cell}: {len(mine)} rows" + ("" if ok else " NOT all verified at v%d with planning" % SCHEMA))
     bad += [] if ok else [cell]
 for cell in ("column", "duckdb"):
